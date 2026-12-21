@@ -1,0 +1,15 @@
+wch-closed-loop
+Copyright (c) 2026 wch-closed-loop contributors
+Licensed under the MIT License (see LICENSE).
+
+This package bundles third-party software:
+
+  third_party/wlink/wlink.exe  (wlink 0.1.3, https://github.com/ch32-rs/wlink)
+    Copyright (c) 2023 Andelf and wlink contributors
+    Dual-licensed under MIT OR Apache-2.0 (see third_party/wlink/LICENSE-MIT and LICENSE-APACHE).
+    The binary is redistributed unmodified.
+
+The following are NOT bundled and must be installed separately by the user:
+  - WCH RISC-V Embedded GCC toolchain (GCC, GPL; obtain from WCH or an internal mirror)
+  - GNU make, Python, pyserial, cppcheck (installed via winget/pip or internal mirrors)
+  - WCH-LinkE / WCH-Link USB driver

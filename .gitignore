@@ -1,0 +1,22 @@
+# local/runtime outputs (never commit)
+/dist/
+/runtime/
+/reports/
+/backups/
+/offline/
+/build/
+/build_*/
+/obj/
+*.local.json
+*.zip
+*.bundle
+*.log
+*.bin
+*.elf
+*.hex
+*.map
+*.o
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

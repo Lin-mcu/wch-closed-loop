@@ -1,0 +1,18 @@
+# Normalize line endings for text files; keep binaries untouched.
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.exe binary
+*.bin binary
+*.elf binary
+*.hex binary
+*.map binary
+*.o binary
+*.7z binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.pdf binary

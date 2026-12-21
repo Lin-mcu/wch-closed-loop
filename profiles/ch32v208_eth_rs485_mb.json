@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "name": "ch32v208_eth_rs485_mb",
+  "description": "Verified profile: CH32V208RBT6 on ETH-RS485-MB V1.03, WCH-LinkE, COM4 = CH340 listening on the board RS-485 transceiver. PB3 LED 1 Hz, USART1 remap PB6/PB7 -> XSL485E -> COM4 at 115200, mirrored on USART2 TX PA2. Firmware project: GPIO_Toggle (Makefile at project root, GCC15).",
+  "vendor": "wch",
+  "verified": {
+    "date": "2026-12-21",
+    "board": "ETH-RS485-MB V1.03 + CH32V208RBT6",
+    "skill_version": "1.0.0",
+    "notes": "closed loop PASS on COM4: build 8548 B, cppcheck 0 findings, gcc -fanalyzer PASS, probe CH32V208RBT6 (UID ae-d7-29-72-ab-3c-82-86), flash + readback diffBytes=0, serial [BOOT]/[CLK]/[READY]/[LED]/[DATA] verified."
+  },
+  "chip": {
+    "probe_match": "CH32V208",
+    "wlink_chip": "CH32V20X",
+    "flash_base": "0x08000000",
+    "flash_size_bytes": 131072
+  },
+  "build": {
+    "cmd": "make all",
+    "bin": "build/GPIO_Toggle.bin"
+  },
+  "static": {
+    "cppcheck": {
+      "enabled": true,
+      "files": ["User/main.c"],
+      "includes": ["User", "Core", "Debug", "Peripheral/inc"],
+      "defines": ["CH32V20x_D8W", "DEBUG=1", "DEBUG_MIRROR_UART2"],
+      "suppress": ["missingIncludeSystem", "unusedFunction", "constParameterPointer"],
+      "enable": "warning,performance,portability",
+      "std": "c99"
+    },
+    "analyzer": {
+      "enabled": true,
+      "files": ["User/main.c"],
+      "includes": ["User", "Core", "Debug", "Peripheral/inc"],
+      "defines": ["CH32V20x_D8W", "DEBUG=1", "DEBUG_MIRROR_UART2"],
+      "flags": ["-march=rv32imac_xw", "-mabi=ilp32", "-Os"],
+      "std": "gnu99"
+    }
+  },
+  "flash": {
+    "tool": "wlink",
+    "erase": true,
+    "custom_cmd": null
+  },
+  "verify": {
+    "mode": "dump_compare",
+    "custom_cmd": null
+  },
+  "reset": {
+    "mode": "wlink_reset_quit",
+    "custom_cmd": null
+  },
+  "serial": {
+    "enabled": true,
+    "port": "COM4",
+    "baud": 115200,
+    "seconds": 6.5,
+    "verifier": "builtin_serial",
+    "custom_verifier": null,
+    "custom_args": [],
+    "expect": {
+      "led_period_ms": 500,
+      "data_period_ms": 1000,
+      "min_data": 2
+    }
+  },
+  "backup": {
+    "mode": "first",
+    "size_bytes": 163840,
+    "chunk_bytes": 32768
+  },
+  "notes": "wlink status/dump/reset run leaves CH32V208 at HSI-PLL 120 MHz (RCC_CFGR0=0x0034040a); closed_loop.ps1 resets via 'wlink reset quit' before serial capture so the firmware HSE-PLL 96 MHz setup (0x0029040a) is active and USART1 BRR=0x341 gives 115200 baud. backup.size_bytes 163840 = probe FlashSize 160 KB. The project Makefile drives GCC15/make found on PATH (closed_loop prepends the doctor-discovered GCC/make dirs)."
+}
