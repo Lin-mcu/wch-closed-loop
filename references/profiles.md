@@ -1,6 +1,6 @@
 # 项目配置与独立操作
 
-## 1.3 自选日志来源与在线检查
+## 自选日志来源与在线检查
 
 串口完全可选。可以省略 monitor 和 serial，单独使用 tests 验收业务功能。monitor 优先于旧 serial。run -SkipMonitor 跳过打印，保留 tests。独立 monitor 仅采集，不构建、不烧录。先检查项目提供的命令和 cfg，脚本可能自行操作设备。
 
@@ -16,7 +16,7 @@
 
 没有打印通道时，可在获得暂停 CPU 的授权后单独运行 `scripts\wch-loop.cmd debug -ProjectDir D:\Project`。需要可信的 WCH OpenOCD 配置和目标型号匹配。检查目标后 halt，自动输出 `WCH_PC`/`WCH_SP`（PC、SP 解析后写入 `run.json` 的 `steps.debug.data.pc/sp` 与 `summary.md`），并调用可选的板级过程 `wch_loop_snapshot`（输出追加到 `debug.log`；`assets\openocd_probe.tcl` 有注释示例）。默认随后 `resume`；若 `debug.reset_after=true` 则执行 `reset run`。失败时会核对身份并尝试恢复目标，`device_state` 记录 `debug failed; resume/reset run requested`。注意：WCH OpenOCD 0.11 在 CH32V208 上 `resume` 后可能保持 HSI-PLL 120 MHz（实测 COM4 115200 变乱码、144000 才正常），需要串口/定时继续工作时设 `debug.reset_after=true` 或随后执行 `reset`。详情见 `debug.log`。此操作可能影响中断、通信和看门狗。`debug` 不自动启动 GDB、不烧录、不把快照当作功能通过；需要断点/单步等完整调试时使用项目已有调试器（或由项目 tests 调用 GDB batch）。
 
-## 1.3 工程与安全
+## 工程与安全
 
 - init 默认仅输出构建草稿，-Save 仅在没有 Profile 时写入。可选 wch-loop.local.json 覆盖已有配置节中的 serial.port、wlink.device、openocd.path、monitor.host/port/bind。不要提交本地路径。显式 -SerialPort 优先。
 - 程序使用 Windows 当前会话命名互斥锁，按项目路径、探针选择、UID、串口和可选 monitor.resource 协调。竞争时立即中止。同一设备请保持一致的探针选择方式。外部工具及其他会话不受该锁约束。
@@ -24,7 +24,7 @@
 - restore 默认按 preserve 跳过保护区，只有具备可靠扇区配置的 OpenOCD 可执行分段恢复。保护区与写入共享擦除块时拒绝。无保护区时恢复完整备份。**restore -Full 会覆盖保护区**，仅在已明确授权覆盖其数据时使用。仅恢复程序 Flash，不包含独立存储或选项字节。
 - 报告记录 channel、assertions、evidence、device_state 和每步 elapsed_ms（自上次步骤记录起的墙钟时间，包含中间开销）。完整闭环仅证明实际配置的断言。build 只观察到未变化且无可信来源的文件时标为 observed，不通过重复 build 自动提升可信度。
 
-## 1.2 新增用法
+## 计划、备份与恢复示例
 
 以下命令均以 scripts\wch-loop.ps1 为入口，传 -ProjectDir 指定工程。
 
@@ -86,9 +86,15 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 
 - -ProfilePath 可以指向项目以外的临时文件。否则依次查找工程根目录的 wch-loop.profile.json、profile.json 和 docs/wch-loop 下的同名文件。使用子目录配置时建议传 -ProjectDir，也可设置 project.dir（相对配置文件）。
 - 无 Profile 也能 inspect、build、probe 和指定串口采集。构建只自动选择唯一的 tools/build.ps1、build.ps1、build.cmd、build.bat 或 Makefile。多个候选用 -BuildCommand 指定。默认只自动选唯一 BIN，通配符也必须唯一。缺少目标识别配置时 run 保留构建结果并返回 PARTIAL，独立 flash 在写入前中止。
-- 可选 name、schema_version（默认 1）、vendor（默认 wch）、output.reports_dir。使用 -ReportsDir 可以覆盖输出目录。模板见 [最小构建](../assets/profile_minimal.json)、[wlink](../assets/profile_template.json)、[OpenOCD](../assets/profile_openocd.json)。所有 null 均表示未填写。不要直接照抄其他板卡的配置。
+- 可选 name、schema_version（默认 1）、vendor（默认 wch）、output.reports_dir。使用 -ReportsDir 可以覆盖输出目录。模板见 [wlink](../assets/profile_template.json)、[OpenOCD](../assets/profile_openocd.json)。所有 null 均表示未填写。不要直接照抄其他板卡的配置。
 
 ## 构建与检查
+
+已有 make 工程只需指定命令和产物即可构建，例如以下临时 Profile。烧录时另行配置目标和地址。
+
+```json
+{"build":{"cmd":"make","bin":"build/firmware.bin"}}
+```
 
 build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参数及引号。build.bin 可指向 BIN、ELF、HEX。build.elf 可额外指定 GNU size 的输入，默认尝试同名 ELF。在工具可用时记录 text、data、bss。精确分区、堆栈及多存储区占用仍需结合 MAP。构建失败不会使用历史文件。自动烧录前检查工程源码时间，若有未参与当前构建的较新源码，可在核实后设置布尔值 build.allow_older=true（或在确认无新源码、仅构造成果未变化时用 build.reuse_unchanged=true 允许复用同命令产物）。时间戳仅作辅助判断。
 
@@ -140,3 +146,13 @@ serial.enabled 可关闭串口。serial.port=auto 仅在唯一串口时生效。
 ## 判定
 
 检查 reports/latest.json 指向的 run.json。scope=full 和 full_loop=true 要求构建、写入、校验和至少一项功能验收成功，且整体 PASS。只选部分步骤可以 PASS，但 full_loop=false。测试结论仅覆盖项目实际断言。缺少配置、无硬件、模拟测试、人工验收必须分别说明。
+
+默认运行目录为 `reports/runs/<运行标识>/`，包含 `summary.md`、`run.json` 和步骤日志。`init`、`inspect`、`plan`、`backups` 不产生新运行目录，查看 `latest.json` 时核对操作和时间。调试快照见 `steps.debug.data`。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | PASS，仅限所选任务 |
+| 1 | FAIL，检查失败步骤、日志和设备状态 |
+| 2 | 用法错误或中止 |
+| 3 | PARTIAL，证据不完整 |
+| 4 | MANUAL，仍需人工验收 |

@@ -1,6 +1,0 @@
-{
-  "build": {
-    "cmd": "make",
-    "bin": "build/firmware.bin"
-  }
-}

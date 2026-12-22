@@ -1,9 +1,0 @@
-# Suggested .gitignore entries for a project that runs wch-closed-loop.
-# Reports/backups follow the machine, not the repository; promote only selected summaries
-# into docs/wch-loop/acceptance/ when you want milestone evidence in Git.
-
-/reports/
-/backups/
-wch-loop.local.json
-*.local.json
-*.log
