@@ -6,12 +6,19 @@ $gccDir = if ($gcc) { $gcc.dir } else { $null }
 $makeDir = if ($make) { $make.dir } else { $null }
 if ($doBuild) {
     $before = @{}
-    if ($doFlash) {
-        foreach ($f in Get-ChildItem -LiteralPath $projectDirFull -Recurse -File | Where-Object { $_.Extension -in '.bin','.hex','.elf' -and $_.FullName -notmatch '\\(reports|backups|\.git)\\' }) {
-            $before[$f.FullName] = @{hash=(Get-Sha256 $f.FullName); ticks=$f.LastWriteTimeUtc.Ticks}
+    $targets = if ($profile.flash.images) { $profile.flash.images.file } else { $profile.build.bin }
+    if (!$targets -or ($targets -match '[*?]')) {
+        $prior = Get-ChildItem -LiteralPath $projectDirFull -Recurse -File | Where-Object { $_.Extension -in '.bin','.hex','.elf' -and $_.FullName -notmatch '\\(reports|backups|\.git)\\' }
+    } else {
+        $prior = foreach ($path in $targets) {
+            if (![IO.Path]::IsPathRooted($path)) { $path = Join-Path $projectDirFull $path }
+            Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
         }
-        $lastBuild = Read-JsonFile (Join-Path $reportsRoot 'build-record.json')
     }
+    foreach ($f in $prior) {
+        $before[$f.FullName] = @{hash=(Get-Sha256 $f.FullName); ticks=$f.LastWriteTimeUtc.Ticks}
+    }
+    $lastBuild = Read-JsonFile (Join-Path $reportsRoot 'build-record.json')
     $buildCmd = "$($profile.build.cmd)"
     if ($buildCmd -match '^[^ ]+\.ps1$') { $buildCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File $buildCmd" }
     $br = Invoke-CmdLine $buildCmd $projectDirFull @($gccDir,$makeDir)
@@ -27,8 +34,9 @@ if ($doBuild) {
         $profile.build | Add-Member NoteProperty bin $bins[0] -Force
     }
     $generated = '\\(reports|backups|\.git|\.mrs|obj|build|out|dist|cmake-build-[^\\]+)\\|(?i)\\build_[^\\]+\\'
-    $sources = @(Get-ChildItem -LiteralPath $projectDirFull -File -Recurse | Where-Object {
-        $_.FullName -notmatch $generated -and (
+    $postFiles = @(Get-ChildItem -LiteralPath $projectDirFull -File -Recurse)
+    $sources = @($postFiles | Where-Object {
+        $_.FullName.Substring($projectDirFull.TrimEnd('\').Length) -notmatch $generated -and (
             $_.Name -match '\.(c|cpp|h|s|ld)$' -or
             $_.Name -match '^(Makefile|GNUmakefile|makefile)$' -or
             $_.Extension -eq '.mk' -or
@@ -43,11 +51,10 @@ if (!$restore -and ($doBuild -or $doVerify)) {
     $binBytes = $artifacts[0].bytes
     $binSha = $artifacts[0].sha256
     if ($doBuild) {
-        # A successful project build (standalone build or run) is the trust anchor for reusing an
-        # unchanged artifact in a later run with the same command/path/hash.
+        # Only generated or previously confirmed images can be reused.
         Write-JsonFile (Join-Path $reportsRoot 'build-record.json') @{cmd=$buildCmd;images=$artifacts}
         $resources = Get-BuildResources
-        $maps = @(Get-ChildItem -LiteralPath $projectDirFull -Recurse -File -Filter '*.map')
+        $maps = @($postFiles | Where-Object Extension -eq '.map')
         $memory = @(Get-MemoryUsage $maps)
         $warnings = @($br.lines | Where-Object { $_ -match 'warning:' }).Count
         Set-Step 'build' 'PASS' "$binFull ($binBytes B), warnings=$warnings" $false @{

@@ -39,13 +39,19 @@ elseif ($Action -eq 'serial' -and !$doSerial) {
             }
         }
 
+        Enter-LoopLock "serial:$port"
         if ($verifierKind -eq 'capture') {
             $budget = $seconds
             foreach ($request in $profile.serial.steps) {
                 $budget += if ($request.timeout_ms) { $request.timeout_ms / 1000.0 } else { $seconds }
             }
-            $settings = $profile.serial | Select-Object * -ExcludeProperty trigger
-            if ($resetMode -eq 'wlink_reset_quit') {
+            $settings = $profile.serial | Select-Object * -ExcludeProperty trigger,check_ocd
+            if ($deferOcd) {
+                $guard = 'init; halt; if {[wch_loop_probe] ne {' + $probeInfo.identity + '}} {error {target changed}}; reset run; echo WCH_LOOP_DONE; shutdown'
+                $settings | Add-Member NoteProperty trigger @($openocd.path,'-f',$boardConfig,'-c',$guard)
+                $settings | Add-Member NoteProperty check_ocd $true
+                $resetViaSerial=$true
+            } elseif ($resetMode -eq 'wlink_reset_quit') {
                 if (!$wlink) { throw 'wlink reset unavailable' }
                 $settings | Add-Member NoteProperty trigger (@($wlink.path) + $deviceArgs + @('reset','quit'))
                 $resetViaSerial = $true

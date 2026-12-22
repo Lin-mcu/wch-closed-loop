@@ -18,7 +18,11 @@ def main(directory, port):
                        bytesize=config.get("data_bits", 8), parity=config.get("parity", "N"),
                        stopbits=config.get("stop_bits", 1)) as stream:
         if config.get("trigger"):
-            subprocess.run(config["trigger"], check=True, timeout=60)
+            proc = subprocess.run(config["trigger"], check=True, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if config.get("check_ocd"):
+                (directory / "reset.log").write_bytes(proc.stdout)
+                if b"WCH_LOOP_DONE" not in proc.stdout.splitlines() or re.search(rb"(?mi)^\s*Error\s*:", proc.stdout):
+                    raise RuntimeError("OpenOCD reset failed")
         start = time.monotonic()
         data = bytearray()
         stamps, exchanges = [], []
@@ -42,6 +46,14 @@ def main(directory, port):
                 if chunk:
                     stamps.append([round(time.monotonic() - start, 6), len(data), len(chunk)])
                     data.extend(chunk)
+                    goal = config.get("expect") or {}
+                    if (config.get("stop_on_success") and step is config and not goal.get("reject_regex")
+                            and any(goal.get(k) for k in ("hex", "regex", "contains", "min_bytes"))
+                            and len(data) >= goal.get("min_bytes", 1)
+                            and bytes.fromhex(goal.get("hex", "")) in data
+                            and goal.get("contains", "") in data.decode(encoding, "replace")
+                            and re.search(goal.get("regex", ""), data.decode(encoding, "replace"))):
+                        break
                     if expected:
                         reply = data[offset:]
                         decoded = reply.decode(encoding, errors="replace")

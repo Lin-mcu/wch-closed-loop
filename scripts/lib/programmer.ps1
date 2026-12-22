@@ -2,14 +2,18 @@
 function Invoke-OpenOcd([string]$operation, [string]$expected = '') {
     $command = 'init; halt; set id [wch_loop_probe]; echo "WCH_LOOP_ID $id"; '
     if ($expected) { $command += 'if {$id ne {' + $expected + '}} {error {target changed}}; ' }
+    if ($operation -match '^flash write_image ') {
+        $command += 'if {[llength [info commands wch_loop_protection]]} {set state [wch_loop_protection]; if {$state ne {unknown} && $state ne {unprotected}} {error {protected target}}}; '
+    }
     $command += $operation + '; echo WCH_LOOP_DONE; shutdown'
     $r = Invoke-Exe $openocd.path @('-f',$boardConfig,'-c',$command) 600 $projectDirFull
-    # WCH OpenOCD 0.11 with the wlinke adapter logs this non-fatal background register-cache
-    # error once after flash write_image even though the command returns success (exit 0 and
-    # WCH_LOOP_DONE). A real command failure exits non-zero and never reaches WCH_LOOP_DONE.
-    $otherErrors = @($r.text -split "`r?`n" | Where-Object {
-        $_ -match '(?im)^Error\s*:' -and $_ -notmatch 'Unsupported register \(enum gdb_regno\)\(8\)'
-    })
+    $otherErrors = @($r.text -split "\r?\n" | Where-Object { $_ -match '^\s*Error\s*:' })
+    if ($operation -match '^flash write_image ' -and $r.code -eq 0 -and $r.text -match '(?m)^WCH_LOOP_DONE\s*$' -and
+        $otherErrors.Count -eq 1 -and $otherErrors[0] -match '^\s*Error\s*:\s*Unsupported register \(enum gdb_regno\)\(8\)\s*$') {
+        $script:ocdWarning=$true
+        Log "WARN: $($otherErrors[0]); pending independent readback"
+        $otherErrors=@()
+    }
     if ($r.code -ne 0 -or $r.text -notmatch '(?m)^WCH_LOOP_DONE\s*$' -or $otherErrors.Count -gt 0) {
         throw "OpenOCD operation failed: $($r.text)"
     }
@@ -25,14 +29,19 @@ function Assert-WlinkSelection {
 
 function Get-TargetIdentity {
     if ($backend -eq 'openocd') {
-        $r = Invoke-OpenOcd 'resume'
+        $r = Invoke-OpenOcd 'if {[llength [info commands wch_loop_protection]]} {echo "WCH_PROTECTION [wch_loop_protection]"}; resume'
+        $protection = 'unknown'
+        if ($r.text -match '(?m)^WCH_PROTECTION ([^\r\n]+)') {
+            $protection=$Matches[1].Trim()
+            if ($protection -notin 'unknown','unprotected','read_protected','write_protected','protected') { throw 'Invalid protection status' }
+        }
         $pattern = '(?m)^WCH_LOOP_ID ([A-Za-z0-9_.-]+ ([A-Za-z0-9_-]+) ([0-9]+))[ \t]*$'
         if ($r.text -notmatch $pattern) { throw 'Expected wch_loop_probe result: MODEL UID_OR_DASH SIZE_BYTES' }
         $identity = $Matches[1]
         $model,$uid,$capacity = $identity.Split(' ')
         if ($uid -eq '-') { $uid = '' }
         if ([int64]$capacity -le 0) { throw 'Invalid OpenOCD capacity' }
-        return @{chip_line=$model; uid=$uid; capacity=[int64]$capacity; identity=$identity; log=$r.lines}
+        return @{protection=$protection;chip_line=$model; uid=$uid; capacity=[int64]$capacity; identity=$identity; log=$r.lines}
     }
     Assert-WlinkSelection
     $r = Invoke-Exe $wlink.path ($deviceArgs + @('status')) 60

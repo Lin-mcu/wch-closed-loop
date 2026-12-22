@@ -1,0 +1,124 @@
+"""Local loopback only; no board, driver, installed skill or external service."""
+import json
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "scripts/wch-loop.ps1"
+
+
+class MonitorTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="wch monitor ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.profile = self.root / "wch-loop.profile.json"
+
+    def invoke(self, *args):
+        return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                               CLI, *args, "-ProjectDir", self.root], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=25)
+
+    def test_init(self):
+        (self.root / "Makefile").touch()
+        result = self.invoke("init")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(self.profile.exists())
+        self.assertEqual(self.invoke("init", "-Save").returncode, 0)
+        self.assertEqual(json.loads(self.profile.read_text())["build"]["cmd"], "make")
+        self.assertEqual(self.invoke("init", "-Save").returncode, 2)
+
+    def network(self, tcp):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            address = sock.getsockname()
+            sock.settimeout(12)
+            if tcp:
+                sock.listen()
+            else:
+                sock.close()
+            self.profile.write_text(json.dumps({"serial": {"port":"INVALID"}, "monitor": dict(
+                name="wifi", type="tcp" if tcp else "udp", host=address[0], port=1,
+                bind=address[0], seconds=4, stop_on_success=True, expect_regex="READY")}))
+            (self.root / "wch-loop.local.json").write_text(json.dumps({"monitor":{"port":address[1]}}))
+            stop = threading.Event()
+
+            def feed():
+                if tcp:
+                    with sock.accept()[0] as conn:
+                        conn.sendall(b"RE")
+                        time.sleep(.05)
+                        conn.sendall(b"ADY")
+                else:
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
+                        while not stop.wait(.05):
+                            tx.sendto(b"READY", address)
+
+            worker = threading.Thread(target=feed, daemon=True)
+            worker.start()
+            try:
+                result = self.invoke("monitor")
+                self.assertEqual(result.returncode, 0, result.stdout)
+                latest = json.loads((self.root / "reports/latest.json").read_text())
+                data = json.loads(Path(latest["run_json"]).read_text())
+                self.assertTrue(data["steps"]["monitor"]["data"]["asserted"])
+                self.assertFalse(data["full_loop"])
+                self.assertEqual(data["steps"]["serial"]["status"], "SKIPPED")
+                run_dir = Path(data["run_dir"])
+                self.assertIn(b"READY", (run_dir / "monitor.bin").read_bytes())
+                self.assertIn("READY", (run_dir / "monitor.log").read_text(encoding="utf-8"))
+            finally:
+                stop.set()
+                worker.join(1)
+
+    def test_init_multiple_bins_and_validation(self):
+        (self.root / "Makefile").touch()
+        (self.root / "a.bin").write_bytes(b"a")
+        (self.root / "b.bin").write_bytes(b"b")
+        result = self.invoke("init", "-Save")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        saved = json.loads(self.profile.read_text())
+        self.assertIsNone(saved["build"]["bin"])
+        self.assertEqual(self.invoke("monitor", "-SkipMonitor").returncode, 2)
+        self.profile.write_text(json.dumps({"monitor": {"type": "tcp", "seconds": 1}}))
+        missing = self.invoke("monitor")
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn(b"monitor tcp needs host and port", missing.stdout)
+        self.profile.write_text(json.dumps({"monitor": {
+            "type": "serial", "port": "COM1", "expect": {"regex": "A"}, "expect_regex": "B"}}))
+        conflict = self.invoke("monitor")
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn(b"Conflicting", conflict.stdout)
+
+    def test_tcp(self):
+        self.network(True)
+
+    def test_udp(self):
+        self.network(False)
+
+    def test_empty_command(self):
+        self.profile.write_text(json.dumps({"monitor":{"cmd":"exit /b 0"}}))
+        result = self.invoke("monitor")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"no output", result.stdout)
+
+    def test_resource_lock(self):
+        self.profile.write_text(json.dumps({"monitor":{"type":"ble","cmd":"powershell -NoProfile -Command Start-Sleep 4 & echo READY"}}))
+        child = subprocess.Popen(["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",CLI,
+                                  "monitor","-ProjectDir",self.root], stdout=subprocess.DEVNULL)
+        for _ in range(100):
+            if list(self.root.glob("reports/runs/*/env_report.json")):
+                break
+            time.sleep(.05)
+        second = self.invoke("monitor")
+        self.assertEqual(child.wait(20), 0)
+        self.assertIn(b"Resource busy", second.stdout)
+        self.assertNotEqual(second.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

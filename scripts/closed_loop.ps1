@@ -1,10 +1,12 @@
 #requires -Version 5.1
 # Project runner. See references/profiles.md for action and backend contracts.
 param(
-    [ValidateSet('plan','backups','restore','run','inspect','build','check','probe','backup','flash','verify','reset','serial','test')]
+    [ValidateSet('init','monitor','debug','plan','backups','restore','run','inspect','build','check','probe','backup','flash','verify','reset','serial','test')]
     [string]$Action = 'run',
     [switch]$Hardware,
     [switch]$Full,
+    [switch]$Save,
+    [switch]$SkipMonitor,
     [string]$BackupId,
     [string]$BuildCommand,
     [string]$Image,
@@ -21,6 +23,7 @@ param(
 . (Join-Path $PSScriptRoot 'lib\project.ps1')
 . (Join-Path $PSScriptRoot 'lib\programmer.ps1')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib\runtime.ps1')
 Initialize-Utf8Console
 
 $skillRoot = Get-SkillRoot
@@ -83,12 +86,30 @@ if ($ProjectDir) {
     $projectDirFull = $profileDir
 }
 
+if ($Save -and $Action -ne 'init') { Stop-Usage '-Save applies to init only' }
+if ($Action -eq 'init') {
+    $hints = Get-ProjectHints $projectDirFull
+    $bins = @($hints.artifacts | Where-Object { $_ -match '\.bin$' })
+    $draftCmd = $null
+    if ($hints.commands.Count -eq 1) { $draftCmd = [string]$hints.commands[0] }
+    $draftBin = $null
+    if ($bins.Count -eq 1) { $draftBin = [string]$bins[0].Substring($projectDirFull.TrimEnd('\').Length + 1) }
+    $draft = [ordered]@{ vendor='wch'; build=[ordered]@{ cmd=$draftCmd; bin=$draftBin } }
+    if ($Save) {
+        $dest=Join-Path $projectDirFull 'wch-loop.profile.json'
+        if ($profileFile -or (Test-Path -LiteralPath $dest)) { Stop-Usage 'Existing profile left intact' }
+        Write-JsonFile $dest $draft
+    }
+    $draft | ConvertTo-Json -Depth 5
+    exit 0
+}
+Import-LocalSettings
 if ($Action -eq 'inspect') { Get-ProjectHints $projectDirFull | ConvertTo-Json -Depth 6; exit 0 }
-if ($Action -ne 'run' -and ($SkipFlash -or $SkipStatic -or $SkipSerial)) { Stop-Usage 'Skip switches apply to run only' }
+if ($Action -ne 'run' -and ($SkipFlash -or $SkipStatic -or $SkipSerial -or $SkipMonitor)) { Stop-Usage 'Skip switches apply to run only' }
 $preview = $Action -eq 'plan'
 $restore = $Action -eq 'restore'
 if ($Hardware -and !$preview) { Stop-Usage '-Hardware applies to plan only' }
-if ($Full -and $Action -ne 'backup') { Stop-Usage '-Full applies to backup only' }
+if ($Full -and $Action -notin 'backup','restore') { Stop-Usage '-Full applies to backup or restore' }
 if ($restore -and (!$BackupId -or $profile.flash.custom_cmd -or $profile.verify.custom_cmd -or $Image)) { Stop-Usage 'restore requires -BackupId and native flash/verify' }
 if ($Action -eq 'backups' -or $restore) {
     $catalog = @(Get-BackupCatalog)
@@ -101,12 +122,44 @@ $doBuild = $Action -in 'run','build'
 $doFlash = $restore -or $Action -eq 'flash' -or ($Action -eq 'run' -and !$SkipFlash)
 $doVerify = $preview -or $doFlash -or $Action -eq 'verify'
 $doBackup = $doFlash -or $Action -eq 'backup'
-$doProbe = $doBackup -or ($doVerify -and (!$preview -or $Hardware)) -or $Action -in 'probe','reset'
+$doProbe = $doBackup -or ($doVerify -and (!$preview -or $Hardware)) -or $Action -in 'probe','reset','debug'
 $SkipStatic = $SkipStatic -or $Action -notin 'run','check'
 $SkipSerial = $SkipSerial -or $Action -notin 'run','serial'
 if ($SerialPort -and !$profile.serial) { $profile | Add-Member NoteProperty serial ([pscustomobject]@{port=$SerialPort}) -Force }
 $doSerial = !$SkipSerial -and $profile.serial -and "$($profile.serial.enabled)" -ne 'false'
-$backend = if ($profile.flash.tool) { $profile.flash.tool } else { 'wlink' }
+$channel = if ($Action -in 'run','monitor') { "$($profile.monitor.type)".ToLowerInvariant() } else { '' }
+if ($Action -eq 'monitor' -and !$channel -and !$profile.monitor.cmd) { Stop-Usage 'Choose monitor.type: tcp, udp, command, serial or sdi. Use debug for OpenOCD.' }
+if ($SkipMonitor -and $Action -eq 'run') { $channel='none' }
+if ($Action -eq 'monitor' -and $channel -eq 'none') { Stop-Usage 'Monitoring disabled' }
+$channelLabel = if ($profile.monitor.name) { $profile.monitor.name } else { $channel }
+if (($Action -in 'run','monitor') -and $profile.monitor.cmd -and $channel -ne 'none') { $channel='command' }
+if ($channel -and $channel -notin 'tcp','udp','command','sdi','serial','none') { Stop-Usage 'Set monitor.cmd to capture this transport' }
+if ($channel -in 'serial','sdi' -and $profile.monitor -and $profile.monitor.expect_regex) {
+    $er = "$($profile.monitor.expect_regex)"
+    if ($profile.monitor.expect) {
+        if ("$($profile.monitor.expect.regex)" -and "$($profile.monitor.expect.regex)" -ne $er) { Stop-Usage 'Conflicting monitor.expect.regex and monitor.expect_regex' }
+        if (-not $profile.monitor.expect.regex) { $profile.monitor.expect | Add-Member NoteProperty regex $er -Force }
+    } else {
+        $profile.monitor | Add-Member NoteProperty expect ([pscustomobject]@{ regex = $er }) -Force
+    }
+}
+if ($channel -eq 'tcp' -and (!$profile.monitor.host -or !$profile.monitor.port)) { Stop-Usage 'monitor tcp needs host and port' }
+if ($channel -eq 'udp' -and !$profile.monitor.port) { Stop-Usage 'monitor udp needs port' }
+if ($channel -in 'tcp','udp') {
+    $mp = 0
+    if (-not [int]::TryParse("$($profile.monitor.port)", [ref]$mp) -or $mp -lt 1 -or $mp -gt 65535) { Stop-Usage 'monitor.port must be 1..65535' }
+}
+if ($channel) {
+    $doSerial = $channel -in 'serial','sdi' -and !($Action -eq 'run' -and $SkipSerial)
+    $SkipSerial = !$doSerial
+    if ($doSerial) {
+        $profile | Add-Member NoteProperty serial $profile.monitor -Force
+        if ($channel -eq 'sdi' -and !$SerialPort -and !$profile.serial.port) { Stop-Usage 'Specify WCH-Link SDI port' }
+    }
+}
+$debugOnly = $Action -eq 'debug'
+if ($debugOnly -and !$profile.chip.model -and !$profile.chip.probe_match) { Stop-Usage 'Set target model or probe_match for debug' }
+$backend = if ($debugOnly) { 'openocd' } elseif ($profile.flash.tool) { $profile.flash.tool } else { 'wlink' }
 if ($doProbe -and $backend -notin 'wlink','openocd') { Stop-Usage 'Expected flash.tool wlink or openocd' }
 if ($BuildCommand) { $profile.build | Add-Member NoteProperty cmd $BuildCommand -Force }
 if ($Image) {
@@ -144,7 +197,10 @@ if (($doVerify -or $doBackup) -and $chunkBytes -le 0) { Stop-Usage 'chunk_bytes 
 $erase = "$($profile.flash.erase)" -ne 'false'
 $backupMode = if ($profile.backup.mode) { $profile.backup.mode } else { 'first' }
 if ($doBackup -and $backupMode -notin 'first','always','off','manual') { Stop-Usage 'Unknown backup mode' }
-if ($restore) { $erase = $true }
+if ($restore) {
+    $erase = $true
+    if ($Full -and $profile.flash.preserve) { $profile.flash.preserve = @() }
+}
 if ($Action -eq 'backup' -or $restore) { $backupMode = 'always' }
 
 # outputs
@@ -175,6 +231,9 @@ $fatalError = $null
 $startedLocal = Get-IsoLocal
 $startedUtc = Get-UtcStamp
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
+$restoreTemps = New-Object System.Collections.ArrayList
+$locks = New-Object System.Collections.ArrayList
+$script:lastStepMs=0
 
 function Log([string]$text) {
     Write-Host $text
@@ -182,8 +241,10 @@ function Log([string]$text) {
 }
 
 function Set-Step([string]$name, [string]$status, [string]$detail, [bool]$degraded = $false, $data = $null) {
-    $s = @{ status = $status; degraded = $degraded; detail = $detail }
+    $now = $sw.ElapsedMilliseconds
+    $s = @{ elapsed_ms=($now-$script:lastStepMs); status = $status; degraded = $degraded; detail = $detail }
     if ($null -ne $data) { $s['data'] = $data }
+    $script:lastStepMs=$now
     $steps[$name] = $s
     $tag = $status
     if ($degraded) { $tag = $status + ' (degraded)' }
@@ -244,7 +305,7 @@ if ($backend -eq 'openocd' -and ($doProbe -or $needReset)) { $openocd = Find-Ope
 if (($doBuild -and "$($profile.build.detect_tools)" -ne "false") -or (!$SkipStatic -and $profile.static.analyzer)) { $gcc = Find-Gcc }
 if ($doBuild -and "$($profile.build.detect_tools)" -ne "false") { $make = Find-Make }
 if (!$SkipStatic -and $profile.static.cppcheck) { $cppcheck = Find-Cppcheck }
-if ($doSerial) { $python = Find-Python }
+if ($doSerial -or $channel -in 'tcp','udp') { $python = Find-Python }
 Log ("=== wch-closed-loop " + $skillVersion + " | profile=" + $profile.name + " | run=" + $stamp + "_" + $runId + " ===")
 Log ("project=" + $projectDirFull)
 Log ("profile=" + $profileFile)
@@ -255,10 +316,23 @@ $envReportPath = $null
 $resetViaSerial = $false
 
 try {
+    Set-Step 'discovery' 'PASS' 'Task tool discovery finished'
+    $stage='lock'
+    if ($channel -and $channel -ne 'none' -and $profile.monitor.resource) { Enter-LoopLock "monitor:$($profile.monitor.resource)" }
+    Enter-LoopLock "project:$($projectDirFull.TrimEnd('\'))"
+    if ($doProbe -or $needReset -or $channel -eq 'sdi') {
+        $probeKey=if ($backend -eq 'wlink' -and $profile.wlink.device) { $profile.wlink.device } else { 'default' }
+        Enter-LoopLock "probe:$probeKey"
+    }
+
     $envReportPath = Join-Path $runDir 'env_report.json'
     Write-JsonFile $envReportPath @{kind='task_tools';action=$Action;gcc=$gcc;make=$make;wlink=$wlink;openocd=$openocd;python=$python;cppcheck=$cppcheck}
     . (Join-Path $PSScriptRoot 'lib\build.ps1')
     if ($profile.static.policy -eq 'off') { $SkipStatic = $true }
+    if ($stage -eq 'lock' -and $fatalError) {
+        foreach ($lock in $locks) { $lock.ReleaseMutex(); $lock.Dispose() }
+        exit 1
+    }
     try { . (Join-Path $PSScriptRoot 'lib\static.ps1') }
     catch {
         if ($profile.static.policy -ne 'warn') { throw }
@@ -278,7 +352,38 @@ try {
         if (($profile.chip.probe_match -and $model -notmatch $profile.chip.probe_match) -or
             ($profile.chip.uid -and $probeInfo.uid -ne $profile.chip.uid) -or
             ($profile.chip.chipid -and $profile.chip.chipid -ne $probeInfo.chipid)) { throw "Target mismatch: $model" }
+        if ($probeInfo.uid) { Enter-LoopLock "uid:$($probeInfo.uid)" }
+        if ($doBackup -and $probeInfo.protection -in 'read_protected','write_protected','protected') { throw 'Target protected' }
+        if ($probeInfo.protection -eq 'unknown') {
+            if ($doFlash -or $doBackup) { Log 'WARN: protection status unknown' } else { Log 'INFO: protection status unknown' }
+        }
         Set-Step 'probe' 'PASS' "$backend $model UID $($probeInfo.uid)" $false $probeInfo
+        if ($debugOnly) {
+            $stage='debug'
+            $debugResetAfter = ($profile.debug -and ($profile.debug.reset_after -is [bool]) -and $profile.debug.reset_after)
+            $debugFinish = if ($debugResetAfter) { 'reset run' } else { 'resume' }
+            $debugOp = 'set rc [catch {echo "WCH_PC [reg pc]"; echo "WCH_SP [reg sp]"; if {[llength [info commands wch_loop_snapshot]]} {wch_loop_snapshot}} msg]; ' + $debugFinish + '; if {$rc} {error $msg}'
+            $snapshot=Invoke-OpenOcd $debugOp $probeInfo.identity
+            Write-Utf8Lines (Join-Path $runDir 'debug.log') $snapshot.lines
+            $pcRaw=$null; $spRaw=$null
+            foreach ($line in $snapshot.lines) {
+                if ($line -match '^WCH_PC\s+(.+)$') { $pcRaw=$Matches[1].Trim() }
+                elseif ($line -match '^WCH_SP\s+(.+)$') { $spRaw=$Matches[1].Trim() }
+            }
+            $pcVal=$null; $spVal=$null
+            if ($pcRaw -and $pcRaw -match '0x([0-9a-fA-F]+)') { $pcVal = '0x' + $Matches[1].ToLowerInvariant().PadLeft(8,'0') }
+            if ($spRaw -and $spRaw -match '0x([0-9a-fA-F]+)') { $spVal = '0x' + $Matches[1].ToLowerInvariant().PadLeft(8,'0') }
+            if (-not $pcVal -or -not $spVal) { throw 'No PC/SP value in debug snapshot; inspect debug.log' }
+            $extraLines = @($snapshot.lines | Where-Object {
+                $t = $_.Trim()
+                if ($t -eq '') { return $false }
+                if ($t -match '^(WCH_PC|WCH_SP|WCH_LOOP_ID|WCH_LOOP_DONE)') { return $false }
+                if ($t -match '^(Open On-Chip Debugger|Licensed under|For bug reports|https?://|Ready for Remote|wch_loop_(probe|snapshot|protection)$|shutdown command invoked|\[[^\]]+\]|Info\s*:|Warn\s*:|Error\s*:)') { return $false }
+                return $true
+            })
+            $finishNote = if ($debugResetAfter) { 'reset run requested' } else { 'resume requested' }
+            Set-Step 'debug' 'PASS' ("PC=$pcVal SP=$spVal; $finishNote") $false @{log='debug.log'; pc=$pcVal; sp=$spVal; pc_raw=$pcRaw; sp_raw=$spRaw; snapshot=$extraLines; reset_after=$debugResetAfter}
+        }
         } else { $probeInfo = @{capacity=0} }
         $stage = 'plan'
         if ($doBackup -or $doVerify) {
@@ -297,7 +402,10 @@ try {
             if ($capacity -le 0 -or $flashBase -lt 0 -or $flashLimit -gt 4294967296) { throw 'Invalid Flash range' }
             if ($restore) {
                 if (($saved.backend -and $saved.backend -ne $backend) -or !$probeInfo.uid -or $saved.uid -ne $probeInfo.uid -or $saved.chip -ne $model -or $saved.size -ne $capacity -or (Convert-HexOrIntToInt64 $saved.base) -ne $flashBase) { throw 'Backup target or range mismatch' }
-                $artifacts = @(@{file=$saved.file;address=$flashBase;sha256=$saved.sha256})
+                if ($profile.flash.preserve) {
+                    if ($backend -ne 'openocd') { throw 'Partial restore requires sector-aware OpenOCD' }
+                    $artifacts = @(Get-RestoreParts)
+                } else { $artifacts = @(@{file=$saved.file;address=$flashBase;sha256=$saved.sha256}) }
             }
             if ($configured -and !$restore) { $flashLimit = $flashBase + $configured }
             $flashBaseHex = '0x{0:x8}' -f $flashBase
@@ -323,28 +431,37 @@ try {
         $protectedBefore = @(Get-PreserveHashes 'before')
         $writeStarted = $true
         Write-PlannedImages
+        Set-Step 'flash' 'PASS' "$backend wrote $($plan.Count) segment(s)" $false @{log='flash\flash.log'}
         if ($protectedBefore.Count) {
             $stage = 'preserve'
             $after = @(Get-PreserveHashes 'after')
             if (($protectedBefore -join ',') -ne ($after -join ',')) { throw 'Preserved bytes changed' }
             Set-Step 'preserve' 'PASS' 'Protected ranges unchanged' $false @{sha256=$after}
         }
-        Set-Step 'flash' 'PASS' "$backend wrote $($plan.Count) segment(s)" $false @{log='flash\flash.log'}
     }
     . (Join-Path $PSScriptRoot 'lib\verify.ps1')
+    if ($ocdWarning) {
+        $confirmed = $steps.verify.data.bytes -gt 0
+        Set-Step 'openocd_warning' 'WARN' "Register cache warning; native readback confirmed=$confirmed" (!$confirmed)
+    }
     $stage = 'reset'
-    if (!$preview -and $doProbe -and !$doSerial -and $Action -ne 'reset' -and $profile.reset.mode -eq 'custom') {
+    $deferOcd = $doFlash -and $backend -eq 'openocd' -and $needReset -and $profile.reset.timing -ne 'before_capture' -and (!$profile.serial.verifier -or $profile.serial.verifier -eq 'capture')
+    if (!$debugOnly -and !$preview -and $doProbe -and !$doSerial -and $Action -ne 'reset' -and $profile.reset.mode -eq 'custom') {
         if (!$profile.reset.custom_cmd) { throw 'Missing reset.custom_cmd' }
         $rr = Invoke-CmdLine $profile.reset.custom_cmd $projectDirFull
         if ($rr.code) { throw "Custom reset exit $($rr.code)" }
         Set-Step 'reset' 'PASS' 'custom'
-    } elseif ($Action -eq 'reset' -or (!$preview -and $doProbe -and (!$needReset -or $backend -eq 'openocd') -and $profile.reset.mode -notin 'none','custom')) {
+    } elseif ($Action -eq 'reset' -or (!$debugOnly -and !$deferOcd -and !$preview -and $doProbe -and (!$needReset -or $backend -eq 'openocd') -and $profile.reset.mode -notin 'none','custom')) {
         if ($backend -eq 'openocd') { $rr = Invoke-OpenOcd 'reset run' $probeInfo.identity }
         else { $rr = Invoke-Exe $wlink.path ($deviceArgs + @('reset','quit')) 60 }
         if ($rr.code) { throw "Reset failed: $($rr.text)" }
         Set-Step 'reset' 'PASS' $backend
     }
     . (Join-Path $PSScriptRoot 'lib\serial.ps1')
+    if (!$missingTarget -and $channel -in 'tcp','udp','command') {
+        $stage='monitor'
+        Invoke-Monitor
+    }
     $stage = 'tests'
     if ($missingTarget -and $profile.tests) { Set-Step 'tests' 'SKIPPED' 'No confirmed target' }
     elseif ($Action -in 'run','test') { Invoke-ProjectTests }
@@ -359,6 +476,7 @@ catch {
     if ($fatalError) { Log ("ABORT/STOP: " + $fatalError) }
 }
 finally {
+    foreach ($tempFile in $restoreTemps) { Remove-Item -LiteralPath $tempFile -Force -ErrorAction Continue }
     $resetStepOk = ($steps.Contains('reset') -and $steps['reset'].status -eq 'PASS')
     $serialOk = ($steps.Contains('serial') -and $steps['serial'].status -eq 'PASS')
     if ($resetStepOk) { $deviceState = 'reset requested successfully' }
@@ -366,7 +484,7 @@ finally {
     elseif (!$doProbe -and !$resetViaSerial) { $deviceState = 'not accessed by programmer' }
     elseif ($writeStarted -and $fatalError) { $deviceState = 'unknown after write; no automatic recovery' }
     else { $deviceState = 'unconfirmed' }
-    if ($fatalError -and !$writeStarted -and $steps.probe.status -eq 'PASS' -and $profile.reset.recover_read_failure -eq $true -and $profile.reset.mode -ne 'none') {
+    if ($fatalError -and !$writeStarted -and !$debugOnly -and $steps.probe.status -eq 'PASS' -and $profile.reset.recover_read_failure -eq $true -and $profile.reset.mode -ne 'none') {
         try {
             if ($backend -eq 'openocd') { $cleanup = Invoke-OpenOcd 'resume' $probeInfo.identity }
             else {
@@ -377,6 +495,24 @@ finally {
             $deviceState = 'recovery command succeeded'
         } catch { $deviceState = "recovery failed: $_" }
     }
-    . (Join-Path $PSScriptRoot 'lib\report.ps1')
+    if ($debugOnly -and $fatalError -and $steps.Contains('probe') -and $steps['probe'].status -eq 'PASS' -and $probeInfo.identity) {
+        $debugResetAfter = ($profile.debug -and ($profile.debug.reset_after -is [bool]) -and $profile.debug.reset_after)
+        $recoverOp = if ($debugResetAfter) { 'reset run' } else { 'resume' }
+        try {
+            $cleanup = Invoke-OpenOcd $recoverOp $probeInfo.identity
+            if ($cleanup.code) { throw 'Recovery failed' }
+            $deviceState = "debug failed; $recoverOp requested"
+        } catch { $deviceState = "debug failed; $recoverOp failed: $($_.Exception.Message)" }
+    }
+    if ($steps.debug.status -eq 'PASS') {
+        $debugResetAfter = [bool]($steps.debug.data -and $steps.debug.data.reset_after)
+        $deviceState = if ($debugResetAfter) { 'debug snapshot; reset run requested' } else { 'debug snapshot; resume requested' }
+    }
+    if ($stage -eq 'lock' -and $fatalError) {
+        foreach ($lock in $locks) { $lock.ReleaseMutex(); $lock.Dispose() }
+        exit 1
+    }
+    try { . (Join-Path $PSScriptRoot 'lib\report.ps1') }
+    finally { foreach ($lock in $locks) { $lock.ReleaseMutex(); $lock.Dispose() } }
     exit $exitCode
 }

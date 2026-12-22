@@ -1,5 +1,29 @@
 # 项目配置与独立操作
 
+## 1.3 自选日志来源与在线检查
+
+串口完全可选。可以省略 monitor 和 serial，单独使用 tests 验收业务功能。monitor 优先于旧 serial。run -SkipMonitor 跳过打印，保留 tests。独立 monitor 仅采集，不构建、不烧录。先检查项目提供的命令和 cfg，脚本可能自行操作设备。
+
+| 需求 | monitor 配置示例 |
+|---|---|
+| 蓝牙、USB、CAN、自定义工具等任意来源 | `{"type":"BLE","cmd":"python tools/read_ble.py","timeout_s":15,"expect_regex":"READY"}` |
+| Wi-Fi 或网线 TCP，设备提供服务端 | `{"name":"Wi-Fi","type":"tcp","host":"192.0.2.1","port":9000,"seconds":6,"expect_regex":"READY","stop_on_success":true}` |
+| UDP 接收，host 可限定源 IP | `{"type":"udp","bind":"127.0.0.1","port":9001,"seconds":5}` |
+| 已启用 SDI 的 WCH-Link 虚拟串口 | `{"type":"sdi","port":"COM5","expect":{"contains":"READY"}}` |
+| 普通串口 | `{"type":"serial","port":"COM3","baud":115200,"seconds":5}` |
+
+表中对象作为顶层 monitor 字段的值。地址、端口及工具名只是示例。cmd 可单独提供，type 可自由命名，输出非空且退出 0 视为采集成功；monitor.timeout_s 缺省为 30 秒（超时失败）。请使用能在采集窗口内自行退出的接收命令。tcp/udp/command 用 `expect_regex` 作断言；serial/sdi 底层使用串口 capture 的 `expect` 对象，也可写顶层 `expect_regex`（会归一化为 `expect.regex`；两者同时给出且内容冲突时报错）。内置网络接收只依赖 Python 标准库，保存原始 `monitor.bin` 与含 `bytes=/peer=` 头和已解码文本的 `monitor.log`；TCP 需要 host/port，UDP 需要 port（host 可选限定来源）。蓝牙配对、无线接入、SDK 和外设初始化由项目或接收工具处理。UDP 默认监听全部 IPv4 接口，未指定 host 时只接收首个来源 IP 的后续数据。未指定断言的采集不作为功能证明。串口 stop_on_success 仅适用于单步正向条件，不提前结束禁止匹配检查。网络和外部命令 monitor 在复位后启动，可能错过启动帧。`run -SkipMonitor` 跳过 monitor（包括旧 serial 配置），保留 tests。
+
+没有打印通道时，可在获得暂停 CPU 的授权后单独运行 `scripts\wch-loop.cmd debug -ProjectDir D:\Project`。需要可信的 WCH OpenOCD 配置和目标型号匹配。检查目标后 halt，自动输出 `WCH_PC`/`WCH_SP`（PC、SP 解析后写入 `run.json` 的 `steps.debug.data.pc/sp` 与 `summary.md`），并调用可选的板级过程 `wch_loop_snapshot`（输出追加到 `debug.log`；`assets\openocd_probe.tcl` 有注释示例）。默认随后 `resume`；若 `debug.reset_after=true` 则执行 `reset run`。失败时会核对身份并尝试恢复目标，`device_state` 记录 `debug failed; resume/reset run requested`。注意：WCH OpenOCD 0.11 在 CH32V208 上 `resume` 后可能保持 HSI-PLL 120 MHz（实测 COM4 115200 变乱码、144000 才正常），需要串口/定时继续工作时设 `debug.reset_after=true` 或随后执行 `reset`。详情见 `debug.log`。此操作可能影响中断、通信和看门狗。`debug` 不自动启动 GDB、不烧录、不把快照当作功能通过；需要断点/单步等完整调试时使用项目已有调试器（或由项目 tests 调用 GDB batch）。
+
+## 1.3 工程与安全
+
+- init 默认仅输出构建草稿，-Save 仅在没有 Profile 时写入。可选 wch-loop.local.json 覆盖已有配置节中的 serial.port、wlink.device、openocd.path、monitor.host/port/bind。不要提交本地路径。显式 -SerialPort 优先。
+- 程序使用 Windows 当前会话命名互斥锁，按项目路径、探针选择、UID、串口和可选 monitor.resource 协调。竞争时立即中止。同一设备请保持一致的探针选择方式。外部工具及其他会话不受该锁约束。
+- OpenOCD 板级 cfg 可实现可选的 `wch_loop_protection`，返回 unprotected、unknown、read_protected、write_protected 或 protected（`assets\openocd_probe.tcl` 有契约注释）；未实现时按 unknown 处理。明确保护会阻止备份或写入，不自动解锁；unknown 在写入类动作记录 WARN、只读动作记录 INFO。已知寄存器缓存异常须经原生回读确认，跳过回读则 PARTIAL。run 的通用 capture 默认先开串口再触发复位，reset.timing=before_capture 可用原时序。
+- restore 默认按 preserve 跳过保护区，只有具备可靠扇区配置的 OpenOCD 可执行分段恢复。保护区与写入共享擦除块时拒绝。无保护区时恢复完整备份。**restore -Full 会覆盖保护区**，仅在已明确授权覆盖其数据时使用。仅恢复程序 Flash，不包含独立存储或选项字节。
+- 报告记录 channel、assertions、evidence、device_state 和每步 elapsed_ms（自上次步骤记录起的墙钟时间，包含中间开销）。完整闭环仅证明实际配置的断言。build 只观察到未变化且无可信来源的文件时标为 observed，不通过重复 build 自动提升可信度。
+
 ## 1.2 新增用法
 
 以下命令均以 scripts\wch-loop.ps1 为入口，传 -ProjectDir 指定工程。
@@ -10,11 +34,11 @@
 | plan -Hardware | 额外探测并核对实际芯片，可能改变运行状态，不主动擦写。仅使用审查过的板级配置 |
 | backups | 列出配置目录下的整片备份及哈希校验结果。ID 使用文件名，区域备份不参与 |
 | backup -Full | 即使配置了 backup.range 也执行整片备份 |
-| restore -BackupId 文件名 | 仅在明确授权恢复时执行。使用原生工具，检查唯一有效备份、UID、型号、容量、映射和已记录的后端。先新建整片备份，再整片恢复并强制回读。不会自动取消保护区。会覆盖当前参数和程序 |
+| restore -BackupId 文件名 | 仅在明确授权恢复时执行。使用原生工具，检查唯一有效备份、UID、型号、容量、映射和已记录的后端。先新建整片备份，默认保留已声明区域并强制回读。详见 1.3 恢复说明 |
 
 单镜像 BIN 按 images 元素 address、flash.address、chip.flash_base 依次取值。APP 偏移必须从实际链接布局确认。OpenOCD 可省略 config，此时仅在项目根目录能唯一识别含 wch_loop_probe 或 source wch_probe.tcl 的 cfg 时选用。OpenOCD 声明 preserve 后还会比较写入前后保护区分块哈希。实际擦除粒度仍须确认。
 
-**构建与证据**。自动写入前检查已有镜像的时间和哈希。首次发现未变化且来源未知的镜像时，先核对产物：用同一 profile 先执行一次 `build`（成功后会写 `reports/build-record.json`），或明确执行 `flash`，或确认后设置 `build.allow_older=true`。`build-record.json` 保存最近一次成功构建（build 或 run）的命令、路径与哈希，同一命令/路径/哈希可复用。时间戳检查仍是辅助判断：只扫描真实源码与构建脚本，忽略 `obj\`、`build`/`build_*`、`out`、`dist` 等生成目录中的文件。外部自带工具链可设 build.detect_tools=false。inspect 列出 cfg、launch、测试脚本和 GNU MAP 线索；构建报告 maps 中 high_water 是可解析段的最高结束偏移（不计 `.stack`/`.heap` 预留），可能含空洞或漏掉跨行段，不能替代实际运行内存测量。
+**构建与证据**。自动写入前检查已有镜像的时间和哈希。首次发现未变化且来源未知的镜像时，先核对产物：重新生成固件并核对，或明确执行 `flash`，或确认后设置 `build.reuse_unchanged=true`（允许复用构建命令未改变、且没有更新源码的同工程产物；仍执行源码时间检查；成功运行后记录 origin=reused），或设置 `build.allow_older=true`（同时允许旧产物，仅在确认无需重编时用）。`build-record.json` 保存最近一次成功构建（build 或 run）的命令、路径与哈希，同一命令/路径/哈希且来源为 generated 或 reused 可复用。时间戳检查仍是辅助判断：只扫描真实源码与构建脚本，忽略 `obj\`、`build`/`build_*`、`out`、`dist` 等生成目录中的文件。外部自带工具链可设 build.detect_tools=false。inspect 列出 cfg、launch、测试脚本和 GNU MAP 线索；构建报告 maps 中 high_water 是可解析段的最高结束偏移（不计 `.stack`/`.heap` 预留），可能含空洞或漏掉跨行段，不能替代实际运行内存测量。
 
 static.policy 可选 strict（默认）、warn（首个检查出错后报告 WARN 并继续主流程）、off。reset.recover_read_failure=true 允许在身份已核对、未开始写入且未禁止复位时尝试恢复，默认不执行。写入后出现故障不自动重烧。device_state 记录命令结果，不保证目标已运行。
 
@@ -42,7 +66,10 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 | 操作 | 范围 |
 |---|---|
 | doctor -Task base | 系统、PowerShell、脚本与数据目录。另可选 build、check、serial、wlink、openocd、all。build 按标准 GCC + Make 环境诊断，自带构建脚本按实际退出码判断 |
+| init | 输出最小构建草稿 JSON；`-Save` 仅在无 Profile 时写入 `wch-loop.profile.json`；唯一候选才填 cmd/bin，否则为 null |
 | inspect | 输出 JSON，包括构建候选、工程文件、已有产物和未确认线索。无运行报告，不执行构建 |
+| monitor | 按 `monitor` 配置采集日志（command/tcp/udp/serial/sdi）；无打印通道时可省略 |
+| debug | 单独执行 OpenOCD 快照：halt，读 PC/SP 及可选 `wch_loop_snapshot`，随后 resume 或 `debug.reset_after` 的 reset run；不烧录、不计功能通过 |
 | build | 运行项目命令并确认产物，可传 -BuildCommand 和 -Image |
 | check | 按 static 执行，不编译整个工程 |
 | probe / backup | 探测目标 / 强制创建新备份 |
@@ -51,7 +78,7 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 | reset | 按工具复位 |
 | serial | 仅采集或串口验收。没有串口配置时可传 -SerialPort COM6 |
 | test | 仅执行 tests，可完全脱离串口、编译器及探针 |
-| run | 构建、可选静态检查、硬件流程、可选串口和 tests。-SkipStatic、-SkipFlash、-SkipSerial 仅用于 run。跳过写入仍会运行配置的测试，显式串口复位也可能操作硬件 |
+| run | 构建、可选静态检查、硬件流程、可选 monitor/serial 和 tests。-SkipStatic、-SkipFlash、-SkipSerial、-SkipMonitor 仅用于 run；跳过写入仍会运行配置的测试，显式串口复位也可能操作硬件 |
 
 默认硬件流程在操作完成后复位运行，包括单独 probe、backup 和 verify。探测会改变目标状态。reset.mode=none 关闭脚本追加的复位，底层工具本身仍可能停核或复位。连接或校验失败后应确认板卡状态。单独 serial 默认不复位。
 
@@ -63,7 +90,7 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 
 ## 构建与检查
 
-build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参数及引号。build.bin 可指向 BIN、ELF、HEX。build.elf 可额外指定 GNU size 的输入，默认尝试同名 ELF。在工具可用时记录 text、data、bss。精确分区、堆栈及多存储区占用仍需结合 MAP。构建失败不会使用历史文件。自动烧录前检查工程源码时间，若有未参与当前构建的较新源码，可在核实后设置布尔值 build.allow_older=true。时间戳仅作辅助判断。
+build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参数及引号。build.bin 可指向 BIN、ELF、HEX。build.elf 可额外指定 GNU size 的输入，默认尝试同名 ELF。在工具可用时记录 text、data、bss。精确分区、堆栈及多存储区占用仍需结合 MAP。构建失败不会使用历史文件。自动烧录前检查工程源码时间，若有未参与当前构建的较新源码，可在核实后设置布尔值 build.allow_older=true（或在确认无新源码、仅构造成果未变化时用 build.reuse_unchanged=true 允许复用同命令产物）。时间戳仅作辅助判断。
 
 静态分析默认不启用，可以只设置 static.cmd，或配置 static.cppcheck 和 static.analyzer。两者支持 enabled、files、includes、defines、std。cppcheck 支持 enable 和 suppress，发现问题会失败。analyzer 支持 flags 和 werror，默认不强制 -Werror。只检查列出的文件，架构参数取自项目。缺少已请求的工具会降级。
 
@@ -91,7 +118,7 @@ source [find wch_probe.tcl]
 
 把辅助脚本复制为工程中的 wch_probe.tcl 或调整 source 路径。使用非对齐 UID、不同 ID 格式或不支持 read_memory 的驱动时，项目需自行实现此过程。若启用 erase，填写 flash.erase_block_bytes，先核实驱动确实支持指定粒度擦除。禁止用固定字符串伪造探测结果。先执行 doctor -Task openocd、probe 和 backup，核对后再进行授权的烧录。OpenOCD 未随包分发。
 
-**已验证 OpenOCD 实板配置（2026-12-22，CH32V208RBT6 + WCH-LinkE，WCH OpenOCD 0.11.0+dev，MounRiver Studio 3 自带）**：项目 board.cfg 使用 `adapter driver wlinke`、`transport select sdi`、`wlink_set_address 0x00000000`/`sdi newtap ...`、target `wch_riscv`、`flash bank ... wch_riscv 0x00000000 0 0 0 ...`（参考 OpenOCD `bin/wch-riscv.cfg`；Flash 自动探测 160 KB、1 KB 擦除块，`flash.erase_block_bytes=1024`、`chip.flash_base=0x0`）。实测 `wch_id_address=0x1ffff704` 返回完整 ChipID `0x2081053c`，`wch_uid_address=0x1ffff7e8`、`wch_uid_words=2` 输出的 UID 与 wlink 相同；`flash.images` 单 BIN 用 `flash.address=0x0`。完整 `run`（probe/plan/backup/preserve/flash/verify/reset/serial）已 PASS；OpenOCD 备份哈希与 wlink 备份一致。注意：WCH OpenOCD 0.11 在 `flash write_image` 后可能输出一条非致命 `Error: Unsupported register (enum gdb_regno)(8)`（后台寄存器回写），脚本只在退出码 0 且出现 `WCH_LOOP_DONE` 时忽略该已知行，真实命令失败仍会中止并由后续回读兜底；`flash write_image erase` 会按擦除块（实测 1 KB）整块擦除，镜像末尾所在扇区未写入部分变为 `0xFF`，需要保留的数据必须用 `flash.preserve` 并确认不与被擦除块相交；OpenOCD 在串口采集前复位，因此采集通常从 `[LED]/[DATA]` 周期帧开始、不含启动 banner。
+**已验证 OpenOCD 实板配置（2026-12-22，CH32V208RBT6 + WCH-LinkE，WCH OpenOCD 0.11.0+dev，MounRiver Studio 3 自带）**：项目 board.cfg 使用 `adapter driver wlinke`、`transport select sdi`、`wlink_set_address 0x00000000`/`sdi newtap ...`、target `wch_riscv`、`flash bank ... wch_riscv 0x00000000 0 0 0 ...`（参考 OpenOCD `bin/wch-riscv.cfg`；Flash 自动探测 160 KB、1 KB 擦除块，`flash.erase_block_bytes=1024`、`chip.flash_base=0x0`）。实测 `wch_id_address=0x1ffff704` 返回完整 ChipID `0x2081053c`，`wch_uid_address=0x1ffff7e8`、`wch_uid_words=2` 输出的 UID 与 wlink 相同；`flash.images` 单 BIN 用 `flash.address=0x0`。完整 `run`（probe/plan/backup/preserve/flash/verify/reset/serial）已 PASS；OpenOCD 备份哈希与 wlink 备份一致。注意：WCH OpenOCD 0.11 在 `flash write_image` 后可能输出一条非致命 `Error: Unsupported register (enum gdb_regno)(8)`（后台寄存器回写），1.3 仅在写入阶段且退出码 0、出现 `WCH_LOOP_DONE` 时将单条精确匹配降为警告，真实命令失败仍会中止并由后续回读兜底；`flash write_image erase` 会按擦除块（实测 1 KB）整块擦除，镜像末尾所在扇区未写入部分变为 `0xFF`，需要保留的数据必须用 `flash.preserve` 并确认不与被擦除块相交；1.3.0 起 `run` + `capture` 在 OpenOCD 下默认先打开串口再触发复位（实板已捕获 `[BOOT]/[CLK]/[READY]/[LED]/[DATA]`，见 `serial/reset.log`）；旧 `builtin_serial` 或 `reset.timing=before_capture` 仍在采集前复位。
 
 ## 功能验收
 
@@ -106,7 +133,7 @@ source [find wch_probe.tcl]
 
 tests 顺序执行，每条命令独立保留 test_N.log。退出 0 通过，4 人工，其他失败。可使用 WCH_LOOP_PROJECT_DIR 和 WCH_LOOP_RUN_DIR。人工项不算自动通过。
 
-serial.enabled 可关闭串口。serial.port=auto 仅在唯一串口时生效。默认 verifier=capture，支持 baud、seconds、data_bits、parity、stop_bits、encoding、send_hex 和 expect。expect 可组合 min_bytes、contains、hex、regex、reject_regex。仅采集默认至少收到 1 字节，保存 capture.bin、capture.log 和 acceptance.json（分块接收时间、偏移、长度）。未设置断言时不算完整功能验收。wlink 完整流程默认打开串口后触发 reset quit。OpenOCD 默认在采集前复位，可能错过早期输出。自定义复位用 reset.mode=custom 和 reset.custom_cmd。
+serial.enabled 可关闭串口。serial.port=auto 仅在唯一串口时生效。默认 verifier=capture，支持 baud、seconds、data_bits、parity、stop_bits、encoding、send_hex 和 expect。expect 可组合 min_bytes、contains、hex、regex、reject_regex。仅采集默认至少收到 1 字节，保存 capture.bin、capture.log 和 acceptance.json（分块接收时间、偏移、长度）。未设置断言时不算完整功能验收。wlink 完整流程默认打开串口后触发 reset quit。OpenOCD 的 run + capture 默认打开串口后复位。自定义复位用 reset.mode=custom 和 reset.custom_cmd。
 
 原 builtin_serial 专供历史 LED/DATA 案例，custom 仍支持 [旧串口契约](../assets/custom_verifier_contract.md)。新协议优先使用 tests。
 

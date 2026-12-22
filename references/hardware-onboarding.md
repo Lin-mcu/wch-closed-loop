@@ -30,7 +30,9 @@
 3. 是否需要外设使能脚/方向控制（如 RS-485 自动方向电路无需软件控制；若有独立 DE 脚需说明由谁驱动）？
 4. 期望现象是什么：闪灯（哪个引脚、周期、亮灭电平）、周期打印（格式、周期）、协议交互、AD 采样等；验收规则由同事定义。
 5. 验收方式按工程选择：
+   - 固件无 UART 但经 BLE/USB/CAN/Wi-Fi/网络等输出 → 配 `monitor`（`type` + `cmd` 任意接收工具，或 tcp/udp/sdi/serial；断言用 `expect_regex`，serial/sdi 也可用 `expect`）；
    - 固件打印固定文本/周期日志/对串口命令有确定回复 → 用默认 `serial.verifier=capture`，配置 `serial.expect`（contains/hex/regex/reject_regex/min_bytes）或 `serial.steps`（send_text/send_hex + expect + timeout_ms）；有断言才算完整功能验收；
+   - 完全没有打印/通信输出且无可用业务测试 → 可在授权后用 `debug` 做 OpenOCD PC/SP（及可选板级 `wch_loop_snapshot`）一次性快照；它不算功能通过，不能替代断点/单步调试或业务验收；
    - 功能复杂、需网络/外设/多步交互 → 写进 `tests`（项目命令，支持 `expect_regex`、`timeout_s`、`retries`；退出 0 通过，4 人工），需要串口时也可在命令里调用项目自己的测试脚本；
    - 固件打印 `[LED]/[DATA]` 标准行 → 历史 `verifier=builtin_serial`（参考 GPIO_Toggle 的 main.c 格式）；
    - 其他自定义串口规则 → `verifier=custom` + 项目 Python 验证器（契约 `assets\custom_verifier_contract.md`、示例 `assets\custom_verifier_example.py`）；

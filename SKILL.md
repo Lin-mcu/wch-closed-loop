@@ -1,11 +1,15 @@
 ---
 name: wch-closed-loop
-description: Windows 下沁恒 WCH RISC-V MCU 工程分析、环境自检、构建、静态检查、wlink 或 OpenOCD 烧录、备份回读、串口和自定义功能验收。适用于任意可运行本地命令的 Agent。
+description: Windows 下沁恒 WCH RISC-V MCU 工程分析、环境自检、构建、静态检查、wlink 或 OpenOCD 烧录、备份回读、串口/网络/自定义通道采集、无打印日志时的 OpenOCD PC/SP 快照与自定义功能验收。适用于任意可运行本地命令的 Agent。
 ---
 
 # wch-closed-loop
 
 在 Skill 根目录运行 `scripts\wch-loop.cmd` 或 `scripts\wch-loop.ps1`，也可直接用 Windows PowerShell 5.1+ 调用。`.cmd` 使用进程级 `-ExecutionPolicy Bypass`，默认 `Restricted` 策略下也能直接运行。无需安装 Agent 插件。当前范围为 Windows x64、沁恒 RISC-V，实际芯片能力取决于工具、板卡和工程。当前实板验证过的公开配置只有 CH32V208（wlink 与 OpenOCD 路径；OpenOCD 需项目提供可信 board.cfg 与 `wch_loop_probe`）；其他芯片/板卡需按项目提供资料并单独验证。
+
+## 1.3 通道选择
+
+先确认用户要验证的功能及工程已有输出。所有打印通道均可选，不要求串口。BLE、Wi-Fi、USB、CAN 或任意外设可复用已有接收工具，通过 monitor 配置（`monitor.cmd` 字段）读取输出，也支持 TCP、UDP、SDI 和串口；`monitor` 类型为 serial/sdi 时可写 `expect` 或 `expect_regex`。没有日志时优先复用业务测试。经授权可单独执行 debug：OpenOCD 暂停后输出结构化 PC/SP 及可选 `wch_loop_snapshot`，随后 resume；WCH OpenOCD 在 CH32V208 上 resume 可能留 HSI 120 MHz（串口 115200 变乱码、144000 正常），需要复位恢复时设 `debug.reset_after=true`。debug 只是一次性快照，不等于断点/单步调试闭环，也不能当作业务验证；不能在采集失败后擅自暂停芯片。restore -Full 会覆盖保护区，需明确授权。见 [通道和保护策略](references/profiles.md)。
 
 ## 入口
 

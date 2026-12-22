@@ -46,16 +46,18 @@ function Get-ImageFiles {
         if ($null -eq $address -and $specs.Count -eq 1 -and $item.Extension -eq '.bin') { $address = if ($null -ne $profile.flash.address) { $profile.flash.address } else { $profile.chip.flash_base } }
         $digest = Get-Sha256 $file
         $origin = 'existing'
-        if ($doFlash -and $doBuild) {
+        if ($doBuild) {
             $old = $before[$file]
             $origin = 'generated'
             if (!$old -and !$file.StartsWith($projectDirFull.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) { $origin = 'uncertain' }
             if ($old -and $old.hash -eq $digest -and $old.ticks -eq $item.LastWriteTimeUtc.Ticks) { $origin = 'uncertain' }
             if ($origin -eq 'uncertain') {
-                $known = @($lastBuild.images | Where-Object { $_.file -eq $file -and $_.sha256 -eq $digest })
+                $known = @($lastBuild.images | Where-Object { $_.file -eq $file -and  $_.sha256 -eq $digest -and $_.origin -in 'generated','reused' })
                 if ($known.Count -and $lastBuild.cmd -ceq $buildCmd) { $origin='reused' }
+                elseif ($profile.build.reuse_unchanged -is [bool] -and $profile.build.reuse_unchanged) { $origin='reused' }
+                elseif (!$doFlash) { $origin='observed' }
                 elseif ($profile.build.allow_older -is [bool] -and $profile.build.allow_older) { $origin='explicit' }
-                else { throw "Unconfirmed unchanged artifact: $file. The build command left the file unchanged and no matching build-record exists. Run the 'build' action with this profile, or after reviewing the artifact run the 'flash' action explicitly, or set build.allow_older=true." }
+                else { throw "Unconfirmed unchanged artifact: $file. The build command left the file unchanged and no matching build-record exists. Rebuild the image, or after reviewing the artifact run the 'flash' action explicitly, or set build.reuse_unchanged=true (keeps source timestamp checks) or build.allow_older=true." }
             }
         }
         @{file=$file; address=$address; bytes=$item.Length; sha256=$digest;origin=$origin}

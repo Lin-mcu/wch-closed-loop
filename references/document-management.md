@@ -25,7 +25,9 @@
    ├─ static\cppcheck.log / analyzer.log / custom.log
    ├─ flash\probe.log / backup.log / flash.log / verify.log（可用时还有分段镜像 image*）
    ├─ test_N.log                            每条 tests 命令的独立日志
-   └─ serial\settings.json / capture.bin / capture.log / acceptance.json / verifier.log（或 verify.json）
+   ├─ monitor.json / monitor.bin / monitor.log / monitor.stdout.log  网络/自定义 monitor 采集（按类型存在）
+   ├─ debug.log                             独立 debug 快照原始输出（WCH_PC/WCH_SP 与可选 wch_loop_snapshot）
+   └─ serial\settings.json / capture.bin / capture.log / acceptance.json / verifier.log / reset.log（或 verify.json）
 
 %LOCALAPPDATA%\wch-closed-loop\            （WCH_LOOP_DATA）
 ├─ skill\                                  install.ps1 安装的 Skill 副本（clone 就地使用时可不经此处）
@@ -40,9 +42,9 @@
                                             created_local/utc、wlink_version、restore_cmd
 ```
 
-`plan`、`backups` 只输出 JSON/报告，不创建 `runs\`；只有执行动作（run/build/check/probe/backup/flash/verify/reset/serial/test/restore）生成运行目录。
-`run.json` 顶层字段：`schema_version、kind、action、verdict、exit_code、scope、full_loop、backend、device_state、evidence{native_readback,function_asserted,custom_flash}、run_id、started_local/utc、finished_local/utc、duration_s、skill_version、skill_root、data_root、host、profile{name,path,sha256,schema_version,vendor}、project_dir、project_git{available,commit,dirty,branch}、reports_dir、run_dir、tools、options、backup、fatal_error、problems[]、steps{...}、artifacts`。
-每一步包含 `status`（PASS/FAIL/SKIPPED/MANUAL/UNAVAILABLE/WARN/NOT_REQUIRED）、`degraded`、`detail` 与可选的 `data`（证据与日志相对路径）。任何一份历史报告都能对上是哪版 Skill、哪版 profile/代码、哪块板（UID）、哪个固件 sha256 跑出来的。
+`init`、`inspect`、`plan`、`backups` 只输出 JSON/报告，不创建 `runs\`；执行动作（run/build/check/probe/backup/flash/verify/reset/serial/monitor/debug/test/restore）生成运行目录。资源锁竞争（`Resource busy`）在创建报告前中止，通常没有 run.json。
+`run.json` 顶层字段：`schema_version、kind、action、verdict、exit_code、scope、full_loop、backend、channel、channel_label、protection、full_restore、assertions{serial,monitor,tests}、device_state、evidence{native_readback,function_asserted,custom_flash}、run_id、started_local/utc、finished_local/utc、duration_s、skill_version、skill_root、data_root、host、profile{name,path,sha256,schema_version,vendor}、project_dir、project_git{available,commit,dirty,branch}、reports_dir、run_dir、tools、options、backup、fatal_error、problems[]、steps{...}、artifacts`。`debug` 的结构化结果位于 `steps.debug.data`（pc/sp/pc_raw/sp_raw/snapshot/reset_after），不是独立顶层字段。
+每一步包含 `status`（PASS/FAIL/SKIPPED/MANUAL/UNAVAILABLE/WARN/NOT_REQUIRED）、`degraded`、`detail`、`elapsed_ms`（自上一个步骤记录以来的墙钟差，包含中间开销）与可选的 `data`（证据与日志相对路径；`debug` 的 `data.pc/sp/pc_raw/sp_raw/snapshot/reset_after/log`、`monitor` 的 `asserted/pattern/log/bin`、`openocd_warning` 的降级标记等）。任何一份历史报告都能对上是哪版 Skill、哪版 profile/代码、哪块板（UID）、哪个固件 sha256 跑出来的。
 
 ## 结论与退出码
 

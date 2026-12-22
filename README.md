@@ -1,5 +1,7 @@
 # wch-closed-loop
 
+**V1.3.0** 支持任意接收命令、网络采集和独立 OpenOCD 寄存器/内存快照（PC/SP 结构化输出，可配置 `debug.reset_after`）。无需串口。使用 `scripts\wch-loop.cmd init` 查看配置建议，`monitor` 采集，`debug` 会暂停目标，需要明确授权。见 [使用示例](references/profiles.md)。本版已在 CH32V208RBT6 + WCH-LinkE 上完成实板验证：OpenOCD 无打印烧录/回读、`debug` 快照/失败恢复/`reset_after`、OpenOCD 延迟复位串口采集（full_loop）、`wch_loop_protection` 钩子阻断（模拟 read_protected）、`build.reuse_unchanged` 与旧 wlink Profile；`restore` 分段/Full、真实网络/BLE/SDI 采集等仍仅离线验证，其他芯片/板卡需按项目单独验证。
+
 适用于 Windows x64 的沁恒 RISC-V MCU 开发流程。可以直接用 PowerShell，也可由任意本地 Agent 调用。默认 wlink，可选项目配置的 WCH OpenOCD。芯片取决于工具支持和实际工程，无需通用框架预先登记型号。
 
 ## 快速使用
@@ -43,9 +45,10 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\wch-closed-loop\skil
 # 发版前检查（UTF-8 无 BOM、PS 语法、Python 编译、JSON、wlink 哈希、禁止文件）
 powershell -ExecutionPolicy Bypass -File dev\checks.ps1
 python dev\test_loop.py
+python dev\test_monitor.py
 # 打包到 dist\：wch-closed-loop-v<版本>.zip + SHA256SUMS.txt（zip 内含逐文件 SHA256SUMS）
 powershell -ExecutionPolicy Bypass -File dev\release.ps1
-git tag -a v1.2.0 -m "wch-closed-loop 1.2.0"
+git tag -a v1.3.0 -m "wch-closed-loop 1.3.0"
 git push origin main --tags
 ```
 

@@ -21,7 +21,7 @@ else { $verdict = 'PASS'; $exitCode = 0 }
 if ($fatalError -and -not $hasFail -and $problems.Count -eq 0) { [void]$problems.Add('fatal: ' + $fatalError) }
 
 $functional = @($steps.Keys | Where-Object {
-    (($_ -like 'test_*' -and $steps[$_].data.evidence -eq 'assertion') -or ($_ -eq 'serial' -and ($steps.serial.data.verifier -eq 'builtin_serial' -or $steps.serial.data.asserted))) -and $steps[$_].status -eq 'PASS'
+    (($_ -eq 'monitor' -and $steps.monitor.data.asserted) -or ($_ -like 'test_*' -and $steps[$_].data.evidence -eq 'assertion') -or ($_ -eq 'serial' -and ($steps.serial.data.verifier -eq 'builtin_serial' -or $steps.serial.data.asserted))) -and $steps[$_].status -eq 'PASS'
 }).Count -gt 0
 $complete = !$profile.flash.custom_cmd -and !$profile.verify.custom_cmd -and $verdict -eq 'PASS' -and $steps.build.status -eq 'PASS' -and $steps.flash.status -eq 'PASS' -and $steps.verify.status -eq 'PASS' -and $functional
 $scope = if ($complete) { 'full' } elseif ($Action -eq 'run') { 'selected' } else { $Action }
@@ -29,6 +29,11 @@ $gitInfo = Get-ProjectGitInfo $projectDirFull
 $result = [ordered]@{
     schema_version = 1
     kind           = 'closed_loop_run'
+    protection     = $probeInfo.protection
+    full_restore   = [bool]($restore -and $Full)
+    channel_label  = $channelLabel
+    assertions     = @{serial=$profile.serial.expect;monitor=$profile.monitor.expect_regex;tests=@($profile.tests | Where-Object { $_.expect_regex } | Select-Object name,expect_regex)}
+    channel        = $channel
     action         = $Action
     device_state   = $deviceState
     evidence       = @{native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
@@ -82,21 +87,21 @@ if ($fatalError) { [void]$md.Add('- Stop reason: ' + $fatalError) }
 [void]$md.Add('## Tools')
 [void]$md.Add('')
 [void]$md.Add('| Tool | Version | Path |')
-[void]$md.Add('|---|---|---|')
+[void]$md.Add('|---|---:|---|---|')
 foreach ($tn in @('gcc', 'make', 'cppcheck', 'python', 'wlink', 'openocd')) {
     $ti = $result.tools[$tn]
-    if ($ti) { [void]$md.Add('| ' + $tn + ' | ' + ($ti.version -replace '\|', '/') + ' | `' + $ti.path + '` |') } else { [void]$md.Add('| ' + $tn + ' | (missing) | |') }
+    if ($ti) { [void]$md.Add('| ' + $tn + ' | ' + ($ti.version -replace '\|', '/') + ' | `' + $ti.path + '` |') } else { [void]$md.Add('| ' + $tn + ' | (not detected or not used) | |') }
 }
 [void]$md.Add('')
 [void]$md.Add('## Steps')
 [void]$md.Add('')
-[void]$md.Add('| Step | Status | Details |')
-[void]$md.Add('|---|---|---|')
+[void]$md.Add('| Step | ms | Status | Details |')
+[void]$md.Add('|---|---:|---|---|')
 foreach ($k in $steps.Keys) {
     $st = $steps[$k]
     $tag = $st.status
     if ($st.degraded) { $tag += ' (degraded)' }
-    [void]$md.Add('| ' + $k + ' | ' + $tag + ' | ' + (("$($st.detail)") -replace '\|', '/') + ' |')
+    [void]$md.Add('| ' + $k + ' | ' + $st.elapsed_ms + ' | ' + $tag + ' | ' + (("$($st.detail)") -replace '\|', '/') + ' |')
 }
 [void]$md.Add('')
 [void]$md.Add('## Key evidence')
@@ -128,6 +133,12 @@ if ($steps.Contains('serial')) {
     } elseif ($ss.data -and $ss.data.verifier -eq 'custom') {
         [void]$md.Add('- Serial (custom verifier): ' + $ss.data.port + '@' + $ss.data.baud + ', ' + $ss.status)
     }
+}
+if ($steps.Contains('debug') -and $steps['debug'].status -eq 'PASS' -and $steps['debug'].data) {
+    $ds = $steps['debug'].data
+    $debugFinish = if ($ds.reset_after) { 'reset run requested' } else { 'resume requested' }
+    [void]$md.Add('- Debug snapshot: PC `' + $ds.pc + '`, SP `' + $ds.sp + '`; ' + $debugFinish + ' (see `debug.log`)')
+    if ($ds.snapshot -and @($ds.snapshot).Count -gt 0) { [void]$md.Add('- Board snapshot lines: ' + @($ds.snapshot).Count + ' (see `debug.log`)') }
 }
 [void]$md.Add('')
 [void]$md.Add('## Problems')

@@ -2,6 +2,18 @@
 
 格式参考 Keep a Changelog；版本号遵循 SemVer。
 
+## [1.3.0] - 2026-12-22
+
+- 支持任意外设接收命令、TCP/UDP、SDI 和串口，增加独立 OpenOCD 寄存器快照。
+- 增加配置草稿、本机覆盖、资源锁、步骤耗时和断言报告。优化产物扫描，区分仅观察与可复用构建。
+- 缩小 OpenOCD 警告兼容范围，支持可选保护状态和分区恢复。restore -Full 显式覆盖保护区。
+- 验证修复与优化：
+  - `debug` 改用 `echo "WCH_PC [reg pc]"` / `echo "WCH_SP [reg sp]"` 捕获（原裸 `reg pc` 在 WCH OpenOCD 0.11 启动会话不产生可捕获 stdout），解析 PC/SP 写入 `run.json` 与 `summary.md`；快照过程出错后核对身份再尝试 resume；新增 `debug.reset_after=true`（以 `reset run` 结束）缓解 CH32V208 上 OpenOCD resume 后 HSI-PLL 120 MHz / 串口 144000 时钟副作用；`assets/openocd_probe.tcl` 增加 `wch_loop_snapshot`、`wch_loop_protection` 钩子示例。
+  - `init` 多候选 BIN 时 `build.bin` 写为 null（修复写入空对象 `{}`）；`-Save` 仅限 init、`-SkipMonitor` 等跳过开关仅限 run；tcp/udp 检查 host/port，command monitor `timeout_s` 默认 30 秒；网络 `monitor.log` 保存 `bytes=/peer=` 头与解码文本；`monitor` 类型 serial/sdi 兼容 `expect_regex`（归一化为 `expect.regex`，冲突报错）；`run.json.assertions` 反映实际生效断言。
+  - 新增 `build.reuse_unchanged=true`：明确允许复用同一构建命令产生/确认且没有更新源码的未变化产物（仍执行源码时间检查）；`allow_older` 保持仅用于确认旧产物。
+  - OpenOCD `protection=unknown` 在只读动作记录 INFO、写入/备份动作保留 WARN；闪存步骤记录提前到 preserve 回读前，`elapsed_ms` 不再把烧录耗时归入 preserve；摘要工具表未探测项标为 `(not detected or not used)`；debug 快照写入摘要。
+- 验证范围：`dev\checks.ps1`、`dev\test_loop.py`、`dev\test_monitor.py` 全部通过。CH32V208RBT6 + WCH-LinkE 实板验证：OpenOCD 无打印 `run`（scope=selected，full_loop=false）、`debug` 默认 PC/SP 快照、自定义 snapshot、snapshot 失败后恢复 resume、`debug.reset_after` 后 115200 串口正常、OpenOCD 延迟复位 capture 全闭环（含 `[BOOT]/[CLK]`）、保护钩子返回 read_protected 时 backup 前阻断（临时 cfg 模拟，未修改真实保护位）、`build.reuse_unchanged` 下 OpenOCD capture 全闭环、旧 wlink Profile 全闭环。未在实板执行 restore（含分段/Full）、真实网络/BLE/SDI 采集；其他芯片/板卡需单独验证。
+
 ## [1.2.0] - 2026-12-22
 
 - 增加离线 plan、backups、backup -Full 和带身份核对的 restore。

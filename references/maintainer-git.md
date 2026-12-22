@@ -8,14 +8,14 @@
 wch-closed-loop/                 ← Git 仓库根 = Skill 目录
 ├─ SKILL.md / AGENTS.md / README.md / VERSION / CHANGELOG.md / LICENSE / NOTICE
 ├─ scripts\   wch-loop.cmd wch-loop.ps1 closed_loop.ps1 doctor.ps1 install.ps1 update.ps1 prune.ps1
-│             serial_capture.py serial_acceptance.py image_segments.py
-│             lib\ common.ps1 project.ps1 build.ps1 static.ps1 programmer.ps1 backup.ps1 verify.ps1 serial.ps1 report.ps1
+│             serial_capture.py serial_acceptance.py image_segments.py network_capture.py
+│             lib\ common.ps1 project.ps1 build.ps1 static.ps1 programmer.ps1 backup.ps1 verify.ps1 serial.ps1 report.ps1 runtime.ps1
 ├─ references\ environment.md profiles.md hardware-onboarding.md troubleshooting.md document-management.md maintainer-git.md
 ├─ profiles\  ch32v208_eth_rs485_mb.json（历史实测配置）
 ├─ assets\    profile_minimal.json profile_template.json profile_openocd.json openocd_probe.tcl
 │             board.md.template gitignore.template Makefile.example custom_verifier_*
 ├─ third_party\wlink\ wlink.exe + README/README-upstream/VERSION/SHA256/LICENSE-MIT/LICENSE-APACHE
-├─ dev\       checks.ps1 check_utf8.py release.ps1 test_loop.py（只在仓库中，不进入发布 zip）
+├─ dev\       checks.ps1 check_utf8.py release.ps1 test_loop.py test_monitor.py（只在仓库中，不进入发布 zip）
 ├─ .gitattributes / .gitignore
 ```
 
@@ -32,24 +32,25 @@ git push -u origin main
 git push origin --tags
 ```
 
-（本仓库已在本地初始化、提交并打发布 tag（当前 `v1.2.0`）；关联远程后直接 push 即可。）
+（本仓库已在本地初始化、提交并打发布 tag（当前 `v1.3.0`）；关联远程后直接 push 即可。）
 
 ## 3. 发版流程
 
 ```powershell
-# 1) 改代码/文档，更新 CHANGELOG.md，修改 VERSION（如 1.2.1）
+# 1) 改代码/文档，更新 CHANGELOG.md，修改 VERSION（如 1.3.1）
 # 2) 发版前检查（UTF-8 无 BOM、PS 语法、Python 编译、JSON 解析、wlink 哈希、禁止文件）
 powershell -ExecutionPolicy Bypass -File dev\checks.ps1
 python dev\test_loop.py
+python dev\test_monitor.py
 
 # 3) 生成 Release 产物：dist\wch-closed-loop-v<版本>.zip 与 dist\SHA256SUMS.txt
 #    zip 内包含顶层目录 wch-closed-loop-v<版本>\ 及逐文件 SHA256SUMS；排除 dev\ .git\ dist\ 等
 powershell -ExecutionPolicy Bypass -File dev\release.ps1
 
 # 4) 提交、打 tag、推送
-git add -A; git commit -m "release v1.2.1"; git tag -a v1.2.1 -m "wch-closed-loop 1.2.1"
+git add -A; git commit -m "release v1.3.1"; git tag -a v1.3.1 -m "wch-closed-loop 1.3.1"
 git push origin main --tags
-# 5) 在内部 Git 的 Releases 页上传 dist\wch-closed-loop-v1.0.1.zip 和 dist\SHA256SUMS.txt
+# 5) 在内部 Git 的 Releases 页上传 dist\wch-closed-loop-v<版本>.zip 和 dist\SHA256SUMS.txt
 ```
 
 `dev\release.ps1` 会先调用 `dev\checks.ps1`；检查失败不会打包。发布 zip 里的 `SHA256SUMS` 覆盖 zip 内每个文件（`<sha256>  <相对路径>`，LF 换行）；`dist\SHA256SUMS.txt` 记录 `dist\wch-closed-loop-v<版本>.zip` 的 sha256，同事下载后先校验：

@@ -5,5 +5,5 @@
 - 新环境先运行 `scripts\doctor.ps1 -Task base`，其他依赖按任务检查。安装和自动修复需明确授权。
 - 入口为 `scripts\wch-loop.cmd <操作> -ProjectDir <工程>`（默认 Restricted 策略可用），或 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\wch-loop.ps1 <操作> -ProjectDir <工程>`；兼容 closed_loop.ps1。Profile 可临时提供。遵守 [配置和安全说明](references/profiles.md)。
 - 型号不匹配、目标不明、越界或保护范围冲突时禁止写入。首次和换板按 first 完成整片备份，失败不得绕过。不得自动解除读保护。
-- 没有用户授权不对设备执行烧录等操作。区分 PASS 的具体范围，报告查看 scope、full_loop 和 steps。不得把 PARTIAL、MANUAL、模拟结果说成实板通过。
-- 仅维护源码仓库，不直接编辑已安装副本。文本 UTF-8 无 BOM，PowerShell 脚本仅 ASCII。改动后运行 `dev\checks.ps1` 和 `python dev\test_loop.py`。
+- 没有用户授权不对设备执行烧录、debug 暂停等操作。无打印通道可用 monitor（command/tcp/udp/serial/sdi）或 OpenOCD `debug` 快照；debug 会暂停 CPU，不是完整调试闭环，也不计入功能通过。WCH OpenOCD resume 可能改变 CH32V208 时钟，需要恢复时设置 `debug.reset_after=true` 或随后 reset。区分 PASS 的具体范围，报告查看 scope、full_loop 和 steps。不得把 PARTIAL、MANUAL、模拟结果说成实板通过。
+- 仅维护源码仓库，不直接编辑已安装副本。文本 UTF-8 无 BOM，PowerShell 脚本仅 ASCII。改动后运行 `dev\checks.ps1`、`python dev\test_loop.py` 和 `python dev\test_monitor.py`。

@@ -77,5 +77,5 @@ python -m pip install pyserial
 ## wlink 说明
 
 - 来源：<https://github.com/ch32-rs/wlink>（第三方开源，MIT OR Apache-2.0，不是 WCH 官方工具）；上游 README 自述仍在开发中 → 本 Skill 锁定 0.1.3 并校验哈希，profile 中 `flash.custom_cmd` / `verify.custom_cmd` / `reset.custom_cmd` 可替换为 WCH 官方工具或其他烧录 CLI。
-- 已知副作用（CH32V208 实测）：`wlink status` / `wlink dump` / `wlink reset run` 会把芯片时钟切到 HSI-PLL 120 MHz（`RCC_CFGR0=0x0034040a`），直到一次真实复位（`wlink reset quit` 或烧录后的复位）才恢复固件的 HSE-PLL 96 MHz（`0x0029040a`）。wlink 完整流程（`run`）在串口验收前通过触发器执行 `wlink reset quit`（capture 写 `settings.json` trigger，旧 builtin 用 `--trigger`）；单独 `serial` 需 profile 设置 `reset.mode=wlink_reset_quit` 才会触发。不要绕过脚本直接用 115200 抓串口。
+- 已知副作用（CH32V208 实测）：`wlink status` / `wlink dump` / `wlink reset run` 会把芯片时钟切到 HSI-PLL 120 MHz（`RCC_CFGR0=0x0034040a`），直到一次真实复位（`wlink reset quit` 或烧录后的复位）才恢复固件的 HSE-PLL 96 MHz（`0x0029040a`）。wlink 完整流程（`run`）在串口验收前通过触发器执行 `wlink reset quit`（capture 写 `settings.json` trigger，旧 builtin 用 `--trigger`）；单独 `serial` 需 profile 设置 `reset.mode=wlink_reset_quit` 才会触发。OpenOCD 的 `debug` 在 `resume` 后同样可能保持 120 MHz（实测 COM4 144000 才正常），可用 `debug.reset_after=true` 或随后 `reset`；v1.3 的 OpenOCD `run` + `capture` 默认先打开串口再触发 `reset run`。不要绕过脚本直接用 115200 抓串口。
 - `wlink dump` 单次长度过大会报 `Invalid payload length`，脚本已按 32 KB 分块 dump/回读；profile `backup.chunk_bytes` 可调。

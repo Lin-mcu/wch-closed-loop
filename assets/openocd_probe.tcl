@@ -30,3 +30,12 @@ proc wch_loop_probe {} {
     }
     return "[lindex $device 0] $uid [lindex $device 1]"
 }
+
+# Optional project hooks (define these in the board cfg AFTER sourcing this file):
+# 1) wch_loop_protection: return unprotected, unknown, read_protected, write_protected or protected.
+#    proc wch_loop_protection {} { return unknown }
+# 2) wch_loop_snapshot: extra evidence printed by the standalone `debug` action (PC/SP are always printed).
+#    proc wch_loop_snapshot {} {
+#        echo "CHIPID [read_memory 0x1ffff704 32 1]"
+#        echo "RCC_CFGR0 [read_memory 0x40021004 32 1]"
+#    }

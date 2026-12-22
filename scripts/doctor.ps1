@@ -160,7 +160,7 @@ function Get-EnvChecks([bool]$DoHardware) {
     }
 
     # --- skill package integrity / data root
-    $required = @('SKILL.md', 'AGENTS.md', 'VERSION', 'scripts\closed_loop.ps1', 'scripts\doctor.ps1', 'scripts\serial_acceptance.py', 'scripts\wch-loop.ps1', 'scripts\wch-loop.cmd', 'scripts\serial_capture.py', 'scripts\image_segments.py',
+    $required = @('SKILL.md', 'AGENTS.md', 'VERSION', 'scripts\closed_loop.ps1', 'scripts\doctor.ps1', 'scripts\serial_acceptance.py', 'scripts\wch-loop.ps1', 'scripts\wch-loop.cmd', 'scripts\lib\runtime.ps1','scripts\network_capture.py','scripts\serial_capture.py', 'scripts\image_segments.py',
         'scripts\lib\build.ps1', 'scripts\lib\static.ps1', 'scripts\lib\backup.ps1', 'scripts\lib\verify.ps1', 'scripts\lib\serial.ps1', 'scripts\lib\report.ps1',
         'scripts\lib\project.ps1', 'scripts\lib\programmer.ps1')
     $missing = @()

@@ -34,12 +34,18 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
         }
     } elseif ($Exe -eq 'fake-ocd') {
         $text = "WCH_LOOP_ID CH32TEST $env:TEST_UID 1024" + [char]10 + 'WCH_LOOP_DONE'
+        if ($cmd -match 'WCH_PC \[reg pc\]' -and !$env:OCD_NO_PC) {
+            $text += [char]10 + 'WCH_PC pc (/32): 0x00004200'
+            $text += [char]10 + 'WCH_SP sp (/32): 0x00001000'
+        }
         if ($cmd -match 'dump_image \{(.+?)\} (0x\w+) (\d+)') { $file=$Matches[1]; $addr=$Matches[2]; $len=$Matches[3] }
         elseif ($cmd -match 'flash write_image erase \{(.+?)\} (0x\w+) bin') {
             if (!$cmd.Contains('target changed')) { throw 'unguarded OpenOCD write' }
             $file=$Matches[1]; $addr=$Matches[2]; $write=$true
         }
     } else { throw "Unexpected external executable $Exe" }
+    if ($env:OCD_BLOCK -and $Exe -eq 'fake-ocd') { $text += [char]10 + 'WCH_PROTECTION read_protected' }
+    if ($env:OCD_ERROR -and $Exe -eq 'fake-ocd') { $text += [char]10 + 'Error: Unsupported register (enum gdb_regno)(8)' }
     if ($env:UNKNOWN_SIZE) { $text=$text.Replace('FlashSize(1 KB)','') }
     if ($env:BENIGN_OCD_ERROR -and $write -and $Exe -eq 'fake-ocd') {
         $text = 'Error: Unsupported register (enum gdb_regno)(8)' + [char]10 + $text
@@ -66,6 +72,10 @@ def run(root):
     shutil.copytree(ROOT / "scripts", scripts)
     common = scripts / "lib/common.ps1"
     common.write_text(common.read_text().replace("function Invoke-Exe {", "function Invoke-RealExe {") + MOCK)
+    # Keep mock CLI runs from colliding with a real hardware session's mutexes in the same Windows session.
+    runtime = scripts / "lib/runtime.ps1"
+    lock_prefix = f"Local\\WchLoopTest{os.getpid()}-"
+    runtime.write_text(runtime.read_text(encoding="utf-8").replace("Local\\WchLoop-", lock_prefix), encoding="utf-8")
     env = dict(os.environ, WCH_LOOP_DATA=str(root / "runtime"), TEST_UID="ab-cd-12-34",
                TEST_FLASH=str(root / "mem"), TEST_LOG=str(root / "writes"))
     env.pop("PSModulePath", None)
@@ -179,6 +189,13 @@ class Serial:
     profile["serial"].pop("expect")
     profile["serial"]["steps"] = [dict(send_text="TEST", expect="TEST"), dict(send_hex="AB", expect=dict(hex="ab"))]
     check("serial")
+    # monitor type serial/sdi accepts top-level expect_regex by normalizing it into expect.regex.
+    profile["monitor"] = dict(type="serial", port="FAKE", seconds=0.02, expect_regex="Hello")
+    mon = check("monitor")
+    assert mon["channel"] == "serial"
+    assert mon["steps"]["serial"]["data"]["asserted"] is True, mon
+    assert mon["assertions"]["serial"]["regex"] == "Hello", mon
+    del profile["monitor"]
     del profile["serial"]
     del profile["chip"]["flash_size_bytes"]
     del profile["backup"]["size_bytes"]
@@ -205,7 +222,14 @@ class Serial:
     original_cmd = profile["build"]["cmd"]
     profile["build"]["cmd"] = "cmd /c exit 0"
     check("build")
-    assert check("run", write=True)["steps"]["build"]["data"]["images"][0]["origin"] == "reused"
+    check("run", 1)
+    profile["build"]["reuse_unchanged"] = True
+    reuse = check("run", write=True)
+    assert reuse["steps"]["build"]["data"]["images"][0]["origin"] == "reused", reuse
+    del profile["build"]["reuse_unchanged"]
+    profile["monitor"] = dict(type="bluetooth", cmd="echo BLE_READY", expect_regex="BLE_READY")
+    check("monitor")
+    del profile["monitor"]
     profile["build"]["cmd"] = original_cmd
     env["TEST_FAIL"] = "1"
     check("flash", 1)
@@ -213,11 +237,42 @@ class Serial:
     env["TEST_UID"] = "ac-12-ab-cd"
     profile["openocd"] = dict(config="board.cfg")
     profile["flash"] = dict(tool="openocd", address=17, erase_block_bytes=16, preserve=[dict(address=16, size=1)])
+    dbg = check("debug")
+    assert dbg["steps"]["debug"]["data"]["pc"] == "0x00004200", dbg
+    assert dbg["steps"]["debug"]["data"]["sp"] == "0x00001000", dbg
+    assert dbg["device_state"] == "debug snapshot; resume requested", dbg
+    env["OCD_NO_PC"] = "1"
+    failed_debug = check("debug", 1)
+    assert "resume requested" in failed_debug["device_state"], failed_debug
+    del env["OCD_NO_PC"]
+    profile["debug"] = dict(reset_after=True)
+    reset_debug = check("debug")
+    assert reset_debug["steps"]["debug"]["data"]["reset_after"] is True, reset_debug
+    assert reset_debug["device_state"] == "debug snapshot; reset run requested", reset_debug
+    del profile["debug"]
+    env["OCD_BLOCK"] = "1"
+    assert "protected" in check("flash",1)["fatal_error"]
+    del env["OCD_BLOCK"]
+    env["OCD_ERROR"] = "1"
+    check("probe",1)
+    del env["OCD_ERROR"]
     check("flash", 1)
     profile["flash"]["preserve"][0]["address"] = 32
     env["BENIGN_OCD_ERROR"] = "1"
     check("flash", write=True)
-    del env["BENIGN_OCD_ERROR"]
+    profile["verify"] = dict(mode="none")
+    check("flash",3,write=True)
+    del env["BENIGN_OCD_ERROR"],profile["verify"]
+    snap = check("backup")["backup"]["file"]
+    args = ["-BackupId",Path(snap).name]
+    profile["flash"]["preserve"] = [dict(address=32,size=16)]
+    (root / "mem").write_bytes(bytes([83])*1024)
+    check("restore",write=True,extra=args)
+    expected = bytearray(Path(snap).read_bytes())
+    expected[32:48] = bytes([83])*16
+    assert (root / "mem").read_bytes() == expected
+    check("restore",write=True,extra=args+["-Full"])
+    assert (root / "mem").read_bytes() == Path(snap).read_bytes()
     profile["flash"]["images"] = [dict(file="demo.bin", address=17), dict(file="demo.bin", address=19)]
     check("flash", 1)
     profile["flash"]["images"][1]["address"] = 64
