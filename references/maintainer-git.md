@@ -7,12 +7,15 @@
 ```
 wch-closed-loop/                 ← Git 仓库根 = Skill 目录
 ├─ SKILL.md / AGENTS.md / README.md / VERSION / CHANGELOG.md / LICENSE / NOTICE
-├─ scripts\   doctor.ps1 install.ps1 update.ps1 closed_loop.ps1 serial_acceptance.py prune.ps1 lib\common.ps1
+├─ scripts\   wch-loop.cmd wch-loop.ps1 closed_loop.ps1 doctor.ps1 install.ps1 update.ps1 prune.ps1
+│             serial_capture.py serial_acceptance.py image_segments.py
+│             lib\ common.ps1 project.ps1 build.ps1 static.ps1 programmer.ps1 backup.ps1 verify.ps1 serial.ps1 report.ps1
 ├─ references\ environment.md profiles.md hardware-onboarding.md troubleshooting.md document-management.md maintainer-git.md
-├─ profiles\  ch32v208_eth_rs485_mb.json（已验证）
-├─ assets\    profile_template.json board.md.template gitignore.template Makefile.example custom_verifier_*
+├─ profiles\  ch32v208_eth_rs485_mb.json（历史实测配置）
+├─ assets\    profile_minimal.json profile_template.json profile_openocd.json openocd_probe.tcl
+│             board.md.template gitignore.template Makefile.example custom_verifier_*
 ├─ third_party\wlink\ wlink.exe + README/README-upstream/VERSION/SHA256/LICENSE-MIT/LICENSE-APACHE
-├─ dev\       checks.ps1 check_utf8.py release.ps1（只在仓库中，不进入发布 zip）
+├─ dev\       checks.ps1 check_utf8.py release.ps1 test_loop.py（只在仓库中，不进入发布 zip）
 ├─ .gitattributes / .gitignore
 ```
 
@@ -29,21 +32,22 @@ git push -u origin main
 git push origin --tags
 ```
 
-（本仓库已在本地初始化、提交并打 `v1.0.0` tag；关联远程后直接 push 即可。）
+（本仓库已在本地初始化、提交并打发布 tag（当前 `v1.2.0`）；关联远程后直接 push 即可。）
 
 ## 3. 发版流程
 
 ```powershell
-# 1) 改代码/文档，更新 CHANGELOG.md，修改 VERSION（如 1.0.1）
+# 1) 改代码/文档，更新 CHANGELOG.md，修改 VERSION（如 1.2.1）
 # 2) 发版前检查（UTF-8 无 BOM、PS 语法、Python 编译、JSON 解析、wlink 哈希、禁止文件）
 powershell -ExecutionPolicy Bypass -File dev\checks.ps1
+python dev\test_loop.py
 
 # 3) 生成 Release 产物：dist\wch-closed-loop-v<版本>.zip 与 dist\SHA256SUMS.txt
 #    zip 内包含顶层目录 wch-closed-loop-v<版本>\ 及逐文件 SHA256SUMS；排除 dev\ .git\ dist\ 等
 powershell -ExecutionPolicy Bypass -File dev\release.ps1
 
 # 4) 提交、打 tag、推送
-git add -A; git commit -m "release v1.0.1"; git tag -a v1.0.1 -m "wch-closed-loop 1.0.1"
+git add -A; git commit -m "release v1.2.1"; git tag -a v1.2.1 -m "wch-closed-loop 1.2.1"
 git push origin main --tags
 # 5) 在内部 Git 的 Releases 页上传 dist\wch-closed-loop-v1.0.1.zip 和 dist\SHA256SUMS.txt
 ```
@@ -63,14 +67,14 @@ git clone <内网Git地址>/wch-closed-loop.git "$env:LOCALAPPDATA\wch-closed-lo
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\wch-closed-loop\skill\scripts\install.ps1" -LinkAgents
 ```
 
-- `install.ps1`：source 等于 install dir 时不会复制（就地使用 clone，`git pull` 即更新）；`-LinkAgents` 在 `%USERPROFILE%\.config\opencode\skills\wch-closed-loop` 与 `-AgentSkillDirs` 指定目录创建 junction；随后运行 `doctor.ps1 -Fix`（可 `-NoFix` / `-SkipDoctor` / `-OfflineDir`）。
+- `install.ps1`：source 等于 install dir 时不会复制（就地使用 clone，`git pull` 即更新）；`-LinkAgents` 在 `%USERPROFILE%\.config\opencode\skills\wch-closed-loop` 与 `-AgentSkillDirs` 指定目录创建 junction；随后默认只运行 `doctor.ps1 -Task base`（不改环境）；显式传 `-Fix` 才自动安装依赖，可用 `-SkipDoctor` / `-OfflineDir`。`-NoFix` 为兼容旧用法保留。
 - 其他 Agent：在各自 skills 目录创建指向安装目录的 junction 或副本（如 `-AgentSkillDirs D:\tools\agent-skills`）；不支持 skill 机制的 Agent 直接读 `AGENTS.md`/`README.md`，或纯命令行运行 `scripts\*.ps1`。
 - 更新：`powershell -File "<install>\scripts\update.ps1"`（`git pull --ff-only` 后重跑 `install.ps1`）；`update.ps1 -Check` 显示本地版本与 `git ls-remote --tags` 的远程 tag。
 - 若未 clone 到安装目录（clone 在别处）：运行该 clone 的 `scripts\install.ps1 -InstallDir <...>` 会复制一份到安装目录（快照模式）；或直接 `-InstallDir` 指向 clone 目录就地使用。
 
 ### 发布包模式（普通同事 / 离线）
 
-下载 zip → 校验 sha256 → 解压到任意目录 → `scripts\install.ps1 -LinkAgents [-OfflineDir <离线工具目录>]`（复制到 `%LOCALAPPDATA%\wch-closed-loop\skill` 并自检）。更新：`scripts\update.ps1 -FromZip <新zip>`（或 `-FromDir <新解压目录>`）；同样会清点并同步技能文件、重跑自检。无 Git 网络时也可用 `git bundle create wch-closed-loop-v1.0.0.bundle main --tags` 离线传递，对方 `git clone <bundle>` 即可得到带 tag 的仓库。
+下载 zip → 校验 sha256 → 解压到任意目录 → `powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -LinkAgents [-OfflineDir <离线工具目录>] [-Fix]`（复制到 `%LOCALAPPDATA%\wch-closed-loop\skill` 并默认只做基础自检；`-Fix` 才安装缺失依赖）。更新：`scripts\update.ps1 -FromZip <新zip>`（或 `-FromDir <新解压目录>`）；同样会清点并同步技能文件、重跑安装自检。无 Git 网络时也可用 `git bundle create wch-closed-loop-v1.0.0.bundle main --tags` 离线传递，对方 `git clone <bundle>` 即可得到带 tag 的仓库。日常运行在默认 `Restricted` 策略下可用 `scripts\wch-loop.cmd <操作> -ProjectDir <工程>`。
 
 ## 5. 本地配置与状态（不入库）
 
@@ -78,7 +82,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\wch-closed-loop\skil
 |---|---|
 | `%LOCALAPPDATA%\wch-closed-loop\skill\` | 安装目录（zip 模式；clone 模式若直接 clone 到此则也是 git 工作树） |
 | `%LOCALAPPDATA%\wch-closed-loop\runtime\` | doctor -Fix 解压的工具链/工具 |
-| `%LOCALAPPDATA%\wch-closed-loop\backups\<UID>\` | 固件备份 + manifest（受控数据，**不进 Git/zip**） |
+| `%LOCALAPPDATA%\wch-closed-loop\backups\<UID>\` | 整片/区域固件备份 + manifest/ranges（受控数据，**不进 Git/zip**） |
 | `%LOCALAPPDATA%\wch-closed-loop\install_log\` / `reports\` / `offline\` | 安装日志 / doctor 报告 / 离线安装包目录 |
 | `<project>\reports\` | 闭环运行报告（建议 `.gitignore`；`prune.ps1` 清理旧 run） |
 

@@ -63,7 +63,10 @@ function Read-JsonFile([string]$path) {
 
 function Get-Sha256([string]$path) {
     if (-not (Test-Path -LiteralPath $path)) { return $null }
-    return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $stream.Dispose(); $sha.Dispose() }
 }
 
 function Get-FileSize([string]$path) {
@@ -155,6 +158,10 @@ function Test-ToolExe([string]$path, [string[]]$versionArgs = @('--version')) {
     $r = Invoke-Exe -Exe $path -Arguments $versionArgs -TimeoutSec 15
     $ver = ''
     if ($r.lines.Count -gt 0) { $ver = ($r.lines[0]).Trim() }
+    if ($r.code -ne 0 -or !$ver -or $ver -match '^ERROR:|^Exception' -or $ver -notmatch '\d') {
+        $script:LastToolError = "$path exit $($r.code) $ver"
+        return $null
+    }
     return @{ path = (Resolve-Path -LiteralPath $path).Path; dir = (Split-Path -Parent (Resolve-Path -LiteralPath $path).Path); version = $ver; code = $r.code }
 }
 
@@ -331,7 +338,7 @@ function Find-Wlink {
 function Get-WlinkProbeList([string]$wlinkPath) {
     $r = Invoke-Exe -Exe $wlinkPath -Arguments @('list') -TimeoutSec 20
     $probes = @()
-    foreach ($l in $r.lines) { if ($l -match 'WCH-Link') { $probes += $l.Trim() } }
+    foreach ($l in $r.lines) { if ($l -match 'WCH-Link#\d+') { $probes += $l.Trim() } }
     return @{ code = $r.code; probes = $probes; raw = $r.lines }
 }
 
@@ -372,4 +379,13 @@ function Find-Editor7z {
     foreach ($p in @('C:\Program Files\7-Zip\7z.exe', 'C:\Program Files (x86)\7-Zip\7z.exe')) { if (Test-Path -LiteralPath $p) { return $p } }
     $tar = Get-CommandPath 'tar.exe'; if ($tar) { return $tar }
     return $null
+}
+
+function Find-OpenOcd([string]$explicitPath) {
+    $path = if ($explicitPath) { $explicitPath } elseif ($env:OPENOCD_PATH) { $env:OPENOCD_PATH } else { Get-CommandPath 'openocd.exe' }
+    if (!$path) {
+        $path = Get-Item 'D:\MounRiver\*\resources\app\resources\win32\components\WCH\OpenOCD\OpenOCD\bin\openocd.exe','C:\MounRiver\*\resources\app\resources\win32\components\WCH\OpenOCD\OpenOCD\bin\openocd.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+    }
+    $t = Test-ToolExe $path
+    if ($t -and $t.version -match 'Open On-Chip Debugger|OpenOCD') { $t.source = 'detected'; return $t }
 }

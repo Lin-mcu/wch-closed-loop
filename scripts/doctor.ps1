@@ -14,6 +14,8 @@ Exit codes: 0 = no host hard requirement missing; 1 = host hard requirement miss
 After -Fix the check list is rebuilt; the JSON report contains "fixes" with every action that was attempted.
 #>
 param(
+    [ValidateSet('all','build','check','serial','wlink','openocd','base')]
+    [string]$Task = 'all',
     [switch]$Fix,
     [switch]$Hardware,
     [string]$OfflineDir = '',
@@ -158,8 +160,9 @@ function Get-EnvChecks([bool]$DoHardware) {
     }
 
     # --- skill package integrity / data root
-    $required = @('SKILL.md', 'AGENTS.md', 'VERSION', 'scripts\closed_loop.ps1', 'scripts\doctor.ps1', 'scripts\serial_acceptance.py',
-        'profiles\ch32v208_eth_rs485_mb.json', 'third_party\wlink\wlink.exe')
+    $required = @('SKILL.md', 'AGENTS.md', 'VERSION', 'scripts\closed_loop.ps1', 'scripts\doctor.ps1', 'scripts\serial_acceptance.py', 'scripts\wch-loop.ps1', 'scripts\wch-loop.cmd', 'scripts\serial_capture.py', 'scripts\image_segments.py',
+        'scripts\lib\build.ps1', 'scripts\lib\static.ps1', 'scripts\lib\backup.ps1', 'scripts\lib\verify.ps1', 'scripts\lib\serial.ps1', 'scripts\lib\report.ps1',
+        'scripts\lib\project.ps1', 'scripts\lib\programmer.ps1')
     $missing = @()
     foreach ($rel in $required) { if (-not (Test-Path -LiteralPath (Join-Path $skillRoot $rel))) { $missing += $rel } }
     if ($missing.Count -eq 0) {
@@ -179,102 +182,123 @@ function Get-EnvChecks([bool]$DoHardware) {
     if ($writable) { [void]$list.Add((New-Check 'data_root' 'host' 'runtime data directory' 'hard' 'OK' $dataRoot '')) }
     else { [void]$list.Add((New-Check 'data_root' 'host' 'runtime data directory' 'hard' 'MISSING' ("not writable: " + $dataRoot) 'Set WCH_LOOP_DATA to a writable directory.')) }
 
+    if ($Task -eq 'openocd') {
+        $tool = Find-OpenOcd
+        if ($tool) { [void]$list.Add((New-Check 'openocd' 'host' 'OpenOCD' 'hard' 'OK' ($tool.version + ' @ ' + $tool.path) '')) }
+        else { [void]$list.Add((New-Check 'openocd' 'host' 'OpenOCD' 'hard' 'MISSING' "OpenOCD unavailable $script:LastToolError" 'Set OPENOCD_PATH to WCH OpenOCD.')) }
+    }
     # --- wlink
-    $wlink = Find-Wlink
-    if ($wlink) {
-        $detail = $wlink.version + ' @ ' + $wlink.path + ' (' + $wlink.source + ')'
-        $hashFile = Join-Path $skillRoot 'third_party\wlink\SHA256'
-        $status = 'OK'
-        if (Test-Path -LiteralPath $hashFile) {
-            $expected = (Get-Content -LiteralPath $hashFile -Encoding UTF8 -TotalCount 1).Trim().Split(' ')[0].ToLowerInvariant()
-            $actual = Get-Sha256 (Join-Path $skillRoot 'third_party\wlink\wlink.exe')
-            if ($expected -and $actual -and $expected -ne $actual) { $status = 'WARN'; $detail += ' ; bundled wlink.exe SHA256 mismatch (expected ' + $expected + ', got ' + $actual + ')' }
-            elseif ($actual) { $detail += ' ; sha256 ok' }
-        }
-        [void]$list.Add((New-Check 'wlink' 'host' 'wlink CLI (bundled)' 'hard' $status $detail 'Set WLINK_PATH to a trusted wlink.exe or re-extract the skill zip.'))
-    } else {
-        [void]$list.Add((New-Check 'wlink' 'host' 'wlink CLI (bundled)' 'hard' 'MISSING' 'wlink.exe not found' 'Re-extract the skill zip (third_party\wlink\wlink.exe) or set WLINK_PATH.'))
-    }
-
-    # --- python / pyserial
-    $python = Find-Python
-    if ($python) {
-        [void]$list.Add((New-Check 'python' 'host' 'Python 3.x' 'hard' 'OK' ($python.version + ' @ ' + $python.path) ''))
-        $pyserial = Get-PythonModuleVersion $python.path 'serial'
-        if ($pyserial) {
-            [void]$list.Add((New-Check 'pyserial' 'host' 'pyserial module' 'hard' 'OK' ('pyserial ' + $pyserial) ''))
-        } else {
-            [void]$list.Add((New-Check 'pyserial' 'host' 'pyserial module' 'hard' 'MISSING' 'python module pyserial is not importable' ('"' + $python.path + '" -m pip install pyserial   (or run doctor.ps1 -Fix)')))
-        }
-    } else {
-        [void]$list.Add((New-Check 'python' 'host' 'Python 3.x' 'hard' 'MISSING' 'python 3 not found' 'winget install -e --id Python.Python.3.12   (or run doctor.ps1 -Fix)'))
-        [void]$list.Add((New-Check 'pyserial' 'host' 'pyserial module' 'hard' 'MISSING' 'python missing' 'Install Python 3 first, then: python -m pip install pyserial'))
-    }
-
-    # --- gcc / make / cppcheck / git / archive tool
-    $gcc = Find-Gcc
-    if ($gcc) {
-        [void]$list.Add((New-Check 'gcc' 'host' 'WCH RISC-V GCC toolchain' 'hard' 'OK' ($gcc.version + ' @ ' + $gcc.dir + ' (' + $gcc.source + ')') ''))
-    } else {
-        [void]$list.Add((New-Check 'gcc' 'host' 'WCH RISC-V GCC toolchain' 'hard' 'MISSING' 'riscv32-wch-elf-gcc.exe not found' 'Set WCH_GCC_DIR to the toolchain bin folder, put a standalone archive (e.g. RISC-V Embedded GCC15.7z) in -OfflineDir and run doctor.ps1 -Fix, or install a WCH RISC-V GCC toolchain. MounRiver Studio is NOT required.'))
-    }
-    $make = Find-Make
-    if ($make) {
-        [void]$list.Add((New-Check 'make' 'host' 'GNU make' 'hard' 'OK' ($make.version + ' @ ' + $make.path + ' (' + $make.source + ')') ''))
-    } else {
-        [void]$list.Add((New-Check 'make' 'host' 'GNU make' 'hard' 'MISSING' 'make.exe not found' 'winget install -e --id GnuWin32.Make   (or set MAKE_PATH / run doctor.ps1 -Fix)'))
-    }
-    $cppcheck = Find-Cppcheck
-    if ($cppcheck) {
-        [void]$list.Add((New-Check 'cppcheck' 'host' 'cppcheck (optional static analysis)' 'soft' 'OK' ($cppcheck.version + ' @ ' + $cppcheck.path) ''))
-    } else {
-        [void]$list.Add((New-Check 'cppcheck' 'host' 'cppcheck (optional static analysis)' 'soft' 'MISSING' 'cppcheck.exe not found' 'winget install -e --id Cppcheck.Cppcheck   (if missing, enabled cppcheck steps are SKIPPED and the loop verdict becomes PARTIAL)'))
-    }
-    $git = Get-CommandPath 'git.exe'
-    if ($git) {
-        [void]$list.Add((New-Check 'git' 'host' 'git (optional, report metadata / updates)' 'soft' 'OK' (Invoke-Exe -Exe $git -Arguments @('--version')).text ''))
-    } else {
-        [void]$list.Add((New-Check 'git' 'host' 'git (optional, report metadata / updates)' 'soft' 'MISSING' 'git.exe not found' 'Install Git for Windows if you want project commit info in reports and git-based updates.'))
-    }
-    $arc = Find-Editor7z
-    if ($arc) {
-        [void]$list.Add((New-Check 'archive_tool' 'host' 'archive extractor for GCC .7z (optional)' 'soft' 'OK' $arc ''))
-    } else {
-        [void]$list.Add((New-Check 'archive_tool' 'host' 'archive extractor for GCC .7z (optional)' 'soft' 'MISSING' 'neither 7z.exe nor tar.exe found' 'winget install -e --id 7zip.7zip   (needed only to extract a GCC .7z archive)'))
-    }
-
-    # --- target: probe / serial ports / optional chip attach
-    $probeOk = $false
-    if ($wlink) {
-        $pl = Get-WlinkProbeList $wlink.path
-        if ($pl.probes.Count -gt 0) {
-            $probeOk = $true
-            [void]$list.Add((New-Check 'probe' 'target' 'WCH-Link probe on USB (wlink list)' 'hard' 'OK' ($pl.probes -join ' ; ') ''))
-        } else {
-            [void]$list.Add((New-Check 'probe' 'target' 'WCH-Link probe on USB (wlink list)' 'hard' 'MISSING' 'no WCH-Link device reported by wlink list' 'Plug in a WCH-LinkE / WCH-Link and install the WCH-Link USB driver, then re-run doctor.ps1 -Hardware.'))
-        }
-    } else {
-        [void]$list.Add((New-Check 'probe' 'target' 'WCH-Link probe on USB (wlink list)' 'hard' 'MISSING' 'wlink missing' 'Fix the host wlink entry first.'))
-    }
-    if ($python -and (Get-PythonModuleVersion $python.path 'serial')) {
-        $ports = Get-SerialPorts $python.path
-        if ($null -eq $ports) {
-            [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'MISSING' 'failed to enumerate serial ports' 'Re-run doctor.ps1; check pyserial installation.'))
-        } elseif (@($ports).Count -eq 0) {
-            [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'MISSING' 'no COM port found' 'Plug in the board USB-UART (e.g. CH340) and its driver.'))
-        } else {
-            $desc = @()
-            foreach ($p in @($ports)) {
-                $ids = ''
-                if ($p.vid -or $p.pid) { $ids = ' [' + $p.vid + ':' + $p.pid + ']' }
-                $desc += ($p.device + ': ' + $p.description + $ids)
+    if ($Task -in 'all','wlink') {
+        $wlink = Find-Wlink
+        if ($wlink) {
+            $detail = $wlink.version + ' @ ' + $wlink.path + ' (' + $wlink.source + ')'
+            $hashFile = Join-Path $skillRoot 'third_party\wlink\SHA256'
+            $status = 'OK'
+            if (Test-Path -LiteralPath $hashFile) {
+                $expected = (Get-Content -LiteralPath $hashFile -Encoding UTF8 -TotalCount 1).Trim().Split(' ')[0].ToLowerInvariant()
+                $actual = Get-Sha256 (Join-Path $skillRoot 'third_party\wlink\wlink.exe')
+                if ($expected -and $actual -and $expected -ne $actual) { $status = 'WARN'; $detail += ' ; bundled wlink.exe SHA256 mismatch (expected ' + $expected + ', got ' + $actual + ')' }
+                elseif ($actual) { $detail += ' ; sha256 ok' }
             }
-            [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'OK' ($desc -join ' ; ') ''))
+            [void]$list.Add((New-Check 'wlink' 'host' 'wlink CLI (bundled)' 'hard' $status $detail 'Set WLINK_PATH to a trusted wlink.exe or re-extract the skill zip.'))
+        } else {
+            [void]$list.Add((New-Check 'wlink' 'host' 'wlink CLI (bundled)' 'hard' 'MISSING' 'wlink.exe not found' 'Re-extract the skill zip (third_party\wlink\wlink.exe) or set WLINK_PATH.'))
         }
-    } else {
-        [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'MISSING' 'python + pyserial required to enumerate ports' 'Fix python / pyserial first.'))
-    }
 
+    }
+    if ($Task -in 'all','serial') {
+        # --- python / pyserial
+        $python = Find-Python
+        if ($python) {
+            [void]$list.Add((New-Check 'python' 'host' 'Python 3.x' 'hard' 'OK' ($python.version + ' @ ' + $python.path) ''))
+            $pyserial = Get-PythonModuleVersion $python.path 'serial'
+            if ($pyserial) {
+                [void]$list.Add((New-Check 'pyserial' 'host' 'pyserial module' 'hard' 'OK' ('pyserial ' + $pyserial) ''))
+            } else {
+                [void]$list.Add((New-Check 'pyserial' 'host' 'pyserial module' 'hard' 'MISSING' 'python module pyserial is not importable' ('"' + $python.path + '" -m pip install pyserial   (or run doctor.ps1 -Fix)')))
+            }
+        } else {
+            [void]$list.Add((New-Check 'python' 'host' 'Python 3.x' 'hard' 'MISSING' 'python 3 not found' 'winget install -e --id Python.Python.3.12   (or run doctor.ps1 -Fix)'))
+            [void]$list.Add((New-Check 'pyserial' 'host' 'pyserial module' 'hard' 'MISSING' 'python missing' 'Install Python 3 first, then: python -m pip install pyserial'))
+        }
+
+    }
+    # --- gcc / make / cppcheck / git / archive tool
+    if ($Task -in 'all','build','check') {
+        $gcc = Find-Gcc
+        if ($gcc) {
+            [void]$list.Add((New-Check 'gcc' 'host' 'WCH RISC-V GCC toolchain' 'hard' 'OK' ($gcc.version + ' @ ' + $gcc.dir + ' (' + $gcc.source + ')') ''))
+        } else {
+            [void]$list.Add((New-Check 'gcc' 'host' 'WCH RISC-V GCC toolchain' 'hard' 'MISSING' "RISC-V GCC unavailable $script:LastToolError" 'Set WCH_GCC_DIR to the toolchain bin folder, put a standalone archive (e.g. RISC-V Embedded GCC15.7z) in -OfflineDir and run doctor.ps1 -Fix, or install a WCH RISC-V GCC toolchain. MounRiver Studio is NOT required.'))
+        }
+    }
+    if ($Task -in 'all','build') {
+        $make = Find-Make
+        if ($make) {
+            [void]$list.Add((New-Check 'make' 'host' 'GNU make' 'hard' 'OK' ($make.version + ' @ ' + $make.path + ' (' + $make.source + ')') ''))
+        } else {
+            [void]$list.Add((New-Check 'make' 'host' 'GNU make' 'hard' 'MISSING' 'make.exe not found' 'winget install -e --id GnuWin32.Make   (or set MAKE_PATH / run doctor.ps1 -Fix)'))
+        }
+    }
+    if ($Task -in 'all','check') {
+        $cppcheck = Find-Cppcheck
+        if ($cppcheck) {
+            [void]$list.Add((New-Check 'cppcheck' 'host' 'cppcheck (optional static analysis)' 'soft' 'OK' ($cppcheck.version + ' @ ' + $cppcheck.path) ''))
+        } else {
+            [void]$list.Add((New-Check 'cppcheck' 'host' 'cppcheck (optional static analysis)' 'soft' 'MISSING' 'cppcheck.exe not found' 'winget install -e --id Cppcheck.Cppcheck   (if missing, enabled cppcheck steps are SKIPPED and the loop verdict becomes PARTIAL)'))
+        }
+    }
+    if ($Task -in 'all') {
+        $git = Get-CommandPath 'git.exe'
+        if ($git) {
+            [void]$list.Add((New-Check 'git' 'host' 'git (optional, report metadata / updates)' 'soft' 'OK' (Invoke-Exe -Exe $git -Arguments @('--version')).text ''))
+        } else {
+            [void]$list.Add((New-Check 'git' 'host' 'git (optional, report metadata / updates)' 'soft' 'MISSING' 'git.exe not found' 'Install Git for Windows if you want project commit info in reports and git-based updates.'))
+        }
+        $arc = Find-Editor7z
+        if ($arc) {
+            [void]$list.Add((New-Check 'archive_tool' 'host' 'archive extractor for GCC .7z (optional)' 'soft' 'OK' $arc ''))
+        } else {
+            [void]$list.Add((New-Check 'archive_tool' 'host' 'archive extractor for GCC .7z (optional)' 'soft' 'MISSING' 'neither 7z.exe nor tar.exe found' 'winget install -e --id 7zip.7zip   (needed only to extract a GCC .7z archive)'))
+        }
+
+    }
+    # --- target: probe / serial ports / optional chip attach
+    if ($Task -in 'all','wlink') {
+        $probeOk = $false
+        if ($wlink) {
+            $pl = Get-WlinkProbeList $wlink.path
+            if ($pl.code -eq 0 -and $pl.probes.Count -gt 0) {
+                $probeOk = $true
+                [void]$list.Add((New-Check 'probe' 'target' 'WCH-Link probe on USB (wlink list)' 'hard' 'OK' ($pl.probes -join ' ; ') ''))
+            } else {
+                [void]$list.Add((New-Check 'probe' 'target' 'WCH-Link probe on USB (wlink list)' 'hard' 'MISSING' 'no WCH-Link device reported by wlink list' 'Plug in a WCH-LinkE / WCH-Link and install the WCH-Link USB driver, then re-run doctor.ps1 -Hardware.'))
+            }
+        } else {
+            [void]$list.Add((New-Check 'probe' 'target' 'WCH-Link probe on USB (wlink list)' 'hard' 'MISSING' 'wlink missing' 'Fix the host wlink entry first.'))
+        }
+    }
+    if ($Task -in 'all','serial') {
+        if ($python -and (Get-PythonModuleVersion $python.path 'serial')) {
+            $ports = Get-SerialPorts $python.path
+            if ($null -eq $ports) {
+                [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'MISSING' 'failed to enumerate serial ports' 'Re-run doctor.ps1; check pyserial installation.'))
+            } elseif (@($ports).Count -eq 0) {
+                [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'MISSING' 'no COM port found' 'Plug in the board USB-UART (e.g. CH340) and its driver.'))
+            } else {
+                $desc = @()
+                foreach ($p in @($ports)) {
+                    $ids = ''
+                    if ($p.vid -or $p.pid) { $ids = ' [' + $p.vid + ':' + $p.pid + ']' }
+                    $desc += ($p.device + ': ' + $p.description + $ids)
+                }
+                [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'OK' ($desc -join ' ; ') ''))
+            }
+        } else {
+            [void]$list.Add((New-Check 'serial_ports' 'target' 'serial ports' 'hard' 'MISSING' 'python + pyserial required to enumerate ports' 'Fix python / pyserial first.'))
+        }
+
+    }
     if ($DoHardware) {
         if ($wlink) {
             $st = Invoke-Exe -Exe $wlink.path -Arguments @('status') -TimeoutSec 30
@@ -282,7 +306,7 @@ function Get-EnvChecks([bool]$DoHardware) {
             $chipLine = ($st.lines | Where-Object { $_ -match 'Attached chip:' } | Select-Object -First 1)
             $esig = ($st.lines | Where-Object { $_ -match 'Chip ESIG:' } | Select-Object -First 1)
             $prot = ($st.lines | Where-Object { $_ -match 'Flash protected:' } | Select-Object -First 1)
-            if ($chipLine) {
+            if ($chipLine -and !$st.code -and !$rst.code) {
                 $detail = $chipLine.Trim()
                 if ($esig) { $detail += ' ; ' + $esig.Trim() }
                 if ($prot) { $detail += ' ; ' + $prot.Trim() }
@@ -300,6 +324,8 @@ function Get-EnvChecks([bool]$DoHardware) {
 }
 
 # ------------------------------------------------------------------ main
+if ($Task -ne 'all' -and $Fix) { throw 'Use full doctor for -Fix (installs the complete tool set)' }
+if ($Hardware -and $Task -notin 'all','wlink') { throw '-Hardware is for wlink only' }
 $fixRun = $false
 if ($Fix) {
     $before = Get-EnvChecks $false
@@ -331,6 +357,8 @@ $report = [ordered]@{
         target_missing    = $targetMissing.Count
         warnings          = $warnings.Count
         fix_actions       = $script:FixLog.Count
+        task              = $Task
+        ready_target      = $(if (@($checks | Where-Object group -eq 'target').Count) { $targetMissing.Count -eq 0 } else { $null })
         ready_host        = ($hostHardMissing.Count -eq 0)
     }
     fixes          = @($script:FixLog)

@@ -1,68 +1,24 @@
 {
   "schema_version": 1,
-  "name": "my_wch_project",
-  "description": "One line: board, chip, what the firmware prints/blinks, which UART port the host uses.",
   "vendor": "wch",
-  "chip": {
-    "probe_match": "CH32V20",
-    "wlink_chip": "CH32V20X",
-    "flash_base": "0x08000000",
-    "flash_size_bytes": 131072
-  },
+  "name": "project",
   "build": {
-    "cmd": "make all",
-    "bin": "build/firmware.bin"
+    "cmd": null,
+    "bin": null
   },
-  "static": {
-    "cppcheck": {
-      "enabled": true,
-      "files": ["User/main.c"],
-      "includes": ["User", "Core", "Debug", "Peripheral/inc"],
-      "defines": [],
-      "suppress": ["missingIncludeSystem", "unusedFunction"],
-      "enable": "warning,performance,portability",
-      "std": "c99"
-    },
-    "analyzer": {
-      "enabled": true,
-      "files": ["User/main.c"],
-      "includes": ["User", "Core", "Debug", "Peripheral/inc"],
-      "defines": [],
-      "flags": ["-march=rv32imac_xw", "-mabi=ilp32", "-Os"],
-      "std": "gnu99"
-    }
+  "chip": {
+    "probe_match": null,
+    "wlink_chip": null,
+    "flash_base": null,
+    "flash_size_bytes": null
   },
   "flash": {
     "tool": "wlink",
+    "address": null,
     "erase": true,
-    "custom_cmd": null
+    "preserve": []
   },
-  "verify": {
-    "mode": "dump_compare",
-    "custom_cmd": null
-  },
-  "reset": {
-    "mode": "wlink_reset_quit",
-    "custom_cmd": null
-  },
-  "serial": {
-    "enabled": true,
-    "port": "COM4",
-    "baud": 115200,
-    "seconds": 6.5,
-    "verifier": "builtin_serial",
-    "custom_verifier": null,
-    "custom_args": [],
-    "expect": {
-      "led_period_ms": 500,
-      "data_period_ms": 1000,
-      "min_data": 2
-    }
-  },
-  "backup": {
-    "mode": "first",
-    "size_bytes": 0,
-    "chunk_bytes": 32768
-  },
-  "notes": "Delete or adjust fields to match your project. Use serial.verifier=custom with a Python verifier for non [LED]/[DATA] protocols, serial.enabled=false if there is no serial output, backup.mode=off only for blank/dev boards, flash.custom_cmd/verify.custom_cmd/reset.custom_cmd to plug other WCH flashing tools. backup.size_bytes=0 means: use probe FlashSize, else chip.flash_size_bytes."
+  "backup": { "mode": "first" },
+  "verify": { "mode": "dump_compare" },
+  "tests": []
 }

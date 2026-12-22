@@ -4,10 +4,10 @@
   "description": "Verified profile: CH32V208RBT6 on ETH-RS485-MB V1.03, WCH-LinkE, COM4 = CH340 listening on the board RS-485 transceiver. PB3 LED 1 Hz, USART1 remap PB6/PB7 -> XSL485E -> COM4 at 115200, mirrored on USART2 TX PA2. Firmware project: GPIO_Toggle (Makefile at project root, GCC15).",
   "vendor": "wch",
   "verified": {
-    "date": "2026-12-21",
-    "board": "ETH-RS485-MB V1.03 + CH32V208RBT6",
-    "skill_version": "1.0.0",
-    "notes": "closed loop PASS on COM4: build 8548 B, cppcheck 0 findings, gcc -fanalyzer PASS, probe CH32V208RBT6 (UID ae-d7-29-72-ab-3c-82-86), flash + readback diffBytes=0, serial [BOOT]/[CLK]/[READY]/[LED]/[DATA] verified."
+    "date": "2026-12-22",
+    "board": "ETH-RS485-MB V1.03 + CH32V208RBT6 + WCH-LinkE",
+    "skill_version": "1.2.0",
+    "notes": "First verified with 1.0.0 on 2026-12-21 and re-verified with 1.2.0 (wlink) on 2026-12-22: full_loop=true, build 8548 B, cppcheck 0 findings, GCC -fanalyzer PASS, probe UID ae-d7-29-72-ab-3c-82-86, existing 163840 B backup verified before flash, readback diffBytes=0, legacy builtin_serial PASS on COM4. The 1.2.0 generic serial capture format with assertions also passed on the same board. OpenOCD (WCH OpenOCD 0.11, wlinke + sdi, project board.cfg + wch_loop_probe) also passed a full real-board loop on 2026-12-22 with a separate temporary profile; restore was not exercised on hardware."
   },
   "chip": {
     "probe_match": "CH32V208",

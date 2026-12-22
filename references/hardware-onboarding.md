@@ -1,6 +1,6 @@
 # 硬件信息收集清单（references/hardware-onboarding.md）
 
-同事提供原理图/板子/功能，Agent 按本清单询问并整理为项目 `docs\wch-loop\board.md`（模板：`assets\board.md.template`）与 `wch-loop.profile.json`。
+这是可选信息清单。先用 inspect、已有工程和文档收集线索，仅询问当前任务缺少的信息。按需保存配置和板卡记录。OpenOCD 和非串口项目见 [配置说明](profiles.md)。
 **只收集闭环需要的最少信息；不要凭空猜测引脚或外设，不确定就让同事在原理图/板子上确认。**
 
 ## 第 1 轮：芯片与探针（决定能否烧录）
@@ -29,12 +29,14 @@
 2. 主机侧如何区分该串口：固定 COM 号还是按 VID:PID（如 CH340 `1A86:7523`）？多路 CH340 时选哪一路？
 3. 是否需要外设使能脚/方向控制（如 RS-485 自动方向电路无需软件控制；若有独立 DE 脚需说明由谁驱动）？
 4. 期望现象是什么：闪灯（哪个引脚、周期、亮灭电平）、周期打印（格式、周期）、协议交互、AD 采样等；验收规则由同事定义。
-5. 验收方式三选一：
-   - 固件打印 `[LED]/[DATA]` 标准行 → `verifier=builtin_serial`（最省事，可参考 GPIO_Toggle 的 main.c 打印格式）；
-   - 其他输出格式/判定规则 → 写项目自定义 Python 验证器（`verifier=custom`，契约 `assets\custom_verifier_contract.md`），Agent 可基于 `assets\custom_verifier_example.py` 生成，先手动运行验证器调通；
-   - 无法自动判定（如仅人手观察）→ `verifier=custom` 返回 `MANUAL` 或在 `board.md` 里标明人工确认；不得标记为自动 PASS。
+5. 验收方式按工程选择：
+   - 固件打印固定文本/周期日志/对串口命令有确定回复 → 用默认 `serial.verifier=capture`，配置 `serial.expect`（contains/hex/regex/reject_regex/min_bytes）或 `serial.steps`（send_text/send_hex + expect + timeout_ms）；有断言才算完整功能验收；
+   - 功能复杂、需网络/外设/多步交互 → 写进 `tests`（项目命令，支持 `expect_regex`、`timeout_s`、`retries`；退出 0 通过，4 人工），需要串口时也可在命令里调用项目自己的测试脚本；
+   - 固件打印 `[LED]/[DATA]` 标准行 → 历史 `verifier=builtin_serial`（参考 GPIO_Toggle 的 main.c 格式）；
+   - 其他自定义串口规则 → `verifier=custom` + 项目 Python 验证器（契约 `assets\custom_verifier_contract.md`、示例 `assets\custom_verifier_example.py`）；
+   - 无法自动判定（如仅人手观察）→ `tests` 中 `"type":"manual"` 或自定义验证器返回 `MANUAL`，在 `board.md` 里标明，不得标记为自动 PASS。
 
-→ 得到 `serial.*`（或 `serial.enabled=false` + 说明），以及 `board.md` 的“期望现象与验收规则”。
+→ 得到 `serial.*` / `tests`（或 `serial.enabled=false` + 说明），以及 `board.md` 的“期望现象与验收规则”。
 
 ## 第 4 轮：时钟/复位/已知坑
 
@@ -47,7 +49,7 @@
 
 1. 首次烧录是否已做整片备份？`backup.mode=first`（默认）会在首次/换 UID 时自动备份到 `%LOCALAPPDATA%\wch-closed-loop\backups\<UID>\` 并写 manifest+恢复命令；空板可协商 `backup.mode=off`。
 2. 备份存放策略（个人目录/团队备份盘）与恢复演练（不要随意恢复；需要恢复时用 manifest 里的命令）。
-3. 交付物：项目 `wch-loop.profile.json`、`docs\wch-loop\board.md` 入项目 Git；`reports\`/备份不入库。
+3. 交付物：项目 `wch-loop.profile.json`、`docs\wch-loop\board.md` 按需入项目 Git；`reports\`/备份不入库。
 
 ## Agent 追问原则
 

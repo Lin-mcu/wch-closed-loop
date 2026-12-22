@@ -14,7 +14,7 @@ What it does:
      (%USERPROFILE%\.config\opencode\skills) and in every -AgentSkillDirs folder. Existing real folders or
      junctions pointing elsewhere are left untouched and reported. Other agents can read AGENTS.md/README.md
      from the install dir, or be pointed at it with their own skill path option.
-  3. runs doctor.ps1 (-Fix unless -NoFix, unless -SkipDoctor); auto-install is limited to winget Python /
+  3. runs doctor.ps1 (-Fix only on request, unless -SkipDoctor); auto-install is limited to winget Python /
      cppcheck / make, pip pyserial and extracting a standalone WCH GCC archive found locally.
 #>
 param(
@@ -22,6 +22,7 @@ param(
     [switch]$LinkAgents,
     [string[]]$AgentSkillDirs = @(),
     [switch]$SkipDoctor,
+    [switch]$Fix,
     [switch]$NoFix,
     [string]$OfflineDir = ''
 )
@@ -100,9 +101,9 @@ if ($LinkAgents) {
 # -------------------------------------------------------------- doctor
 if (-not $SkipDoctor) {
     $doctorArgs = @('-File', (Join-Path $dst 'scripts\doctor.ps1'))
-    if (-not $NoFix) { $doctorArgs += '-Fix' }
+    if ($Fix -and !$NoFix) { $doctorArgs += '-Fix' } else { $doctorArgs += @('-Task','base') }
     if ($OfflineDir) { $doctorArgs += @('-OfflineDir', $OfflineDir) }
-    Write-Host ("--- running doctor" + $(if (-not $NoFix) { ' -Fix' } else { '' }) + " ---")
+    Write-Host ("--- running doctor" + $(if ($Fix -and !$NoFix) { ' -Fix' } else { '' }) + " ---")
     & powershell.exe -NoProfile -ExecutionPolicy Bypass @doctorArgs
     Write-Host ("doctor exit: " + $LASTEXITCODE)
 } else {
@@ -112,7 +113,7 @@ if (-not $SkipDoctor) {
 Write-Host ''
 Write-Host ("installed: wch-closed-loop " + (Get-SkillVersion) + " at " + $dst)
 Write-Host 'next steps:'
-Write-Host ("  1. doctor:  powershell -ExecutionPolicy Bypass -File `"" + (Join-Path $dst 'scripts\doctor.ps1') + "`" -Fix")
-Write-Host ("  2. profile: copy " + (Join-Path $dst 'profiles\ch32v208_eth_rs485_mb.json') + " to <project>\wch-loop.profile.json and adjust build/bin/flash/serial for your project")
+Write-Host ("  1. doctor:  powershell -ExecutionPolicy Bypass -File `"" + (Join-Path $dst 'scripts\doctor.ps1') + "`" -Task base")
+Write-Host ("  2. profile: copy " + (Join-Path $dst 'assets\profile_template.json') + " to <project>\wch-loop.profile.json and adjust build/bin/flash/serial for your project")
 Write-Host ("  3. loop:    powershell -ExecutionPolicy Bypass -File `"" + (Join-Path $dst 'scripts\closed_loop.ps1') + "`" -ProfilePath <project>\wch-loop.profile.json -ProjectDir <project>")
 exit 0

@@ -2,6 +2,24 @@
 
 格式参考 Keep a Changelog；版本号遵循 SemVer。
 
+## [1.2.0] - 2026-12-22
+
+- 增加离线 plan、backups、backup -Full 和带身份核对的 restore。
+- 修复单镜像地址、容量回退、旧产物复用和自定义退出码误判，增加保护区哈希比较。
+- 支持串口多步收发、外部测试超时和断言、可选静态检查策略、MAP 区域分析及设备状态报告。
+- 增加 `wch-loop.cmd` 启动器，默认 `Restricted` 执行策略下可直接运行；报错补充可操作提示。
+- 修复构建输入扫描把 `obj/`、`build*/` 下生成文件（如 `obj\makefile`）误判为更新源码的问题；独立 build 成功后同样写入 `reports/build-record.json`，使 `build` 后 `run` 能复用同一命令/路径/哈希的未变化产物。
+- MAP 占用统计不再把 `.stack`/`.heap` 预留计入 `high_water`；串口触发复位时 `device_state` 记录实际复位结果。
+- OpenOCD 实板修复：`assets/openocd_probe.tcl` 改用 `read_memory`（WCH OpenOCD 0.11 中 `mem2array` 已弃用并会中止），UID 输出与 wlink 相同的 `xx-xx-...` 格式；`Invoke-OpenOcd` 仅在退出码 0 且出现 `WCH_LOOP_DONE` 时忽略 WCH OpenOCD 0.11 `wlinke` 在 `flash write_image` 后的已知非致命行 `Error: Unsupported register (enum gdb_regno)(8)`（真实命令失败会退出非 0 且无完成标记，另有回读校验兜底）；备份清单补充 `openocd_version`。
+- 验证范围：离线回归全部通过；CH32V208RBT6 + WCH-LinkE 实板完成 wlink 1.2.0 闭环（新 `capture` 配置与旧 `builtin_serial` 配置均 PASS，覆盖 build/静态检查/probe/备份复核/烧录/回读/串口）。OpenOCD 路径在 WCH OpenOCD 0.11.0+dev（`wlinke` + `sdi`，项目 board.cfg + `wch_loop_probe`）上完成实板闭环：probe/plan/backup/preserve/flash/verify/reset/serial 均 PASS（`full_loop=true`；openocd 备份 SHA-256 与 wlink 备份一致；1 KB 擦除块使镜像末尾所在扇区 0x2200..0x23ff 变为 0xFF，声明的 preserve 区域哈希不变；串口 670 字节周期帧断言通过，OpenOCD 采集前复位故不含启动 banner）。未在实板执行 restore 或擦除恢复；其他芯片/板卡需按项目单独验证。
+
+## [1.1.0] - 2026-12-21
+
+- 新增按任务调用的 CLI、工程线索检查、临时配置、分项环境诊断、通用串口采集和多项验收。
+- 支持 WCH OpenOCD 板级配置、BIN/ELF/HEX 分段、保护区检查、备份校验及差异定位。
+- 任务报告区分 scope 与 full_loop。未确认 UID 不复用备份。安装默认不自动修复依赖，按需传 -Fix。
+- 增加离线回归。历史板卡记录仅代表当时版本，1.1.0 尚未实板验收。
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

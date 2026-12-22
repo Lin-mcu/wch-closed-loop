@@ -14,16 +14,18 @@
 
 ```
 <project>\reports\
-├─ latest.json                              最近一次运行指针（run_id、verdict、exit_code、run_dir……）
+├─ latest.json                              最近一次运行指针（run_id、scope、full_loop、verdict、exit_code、run_dir……）
+├─ build-record.json                        最近一次成功构建记录（build 或 run；守护未变化产物复用）
 └─ runs\20261221_163512_ab12cd\             <YYYYMMDD_HHMMSS>_<6位runid>，一次运行一个目录，不覆盖历史
    ├─ summary.md                            一页人读报告（由 run.json 生成；不要手改）
    ├─ run.json                              机器读总报告（schema_version=1）
    ├─ run.log                               全过程控制台记录
-   ├─ env_report.json                       本次环境快照（doctor -Quiet 生成）
-   ├─ build\build.log                       构建命令、cwd、exit、输出
-   ├─ static\cppcheck.log / analyzer.log
-   ├─ flash\probe.log / backup.log / flash.log / verify.log（按启用步骤存在）
-   └─ serial\verifier.log / capture.log / acceptance.json（或 verify.json）
+   ├─ env_report.json                       本次动作的工具发现快照
+   ├─ build\build.log / size.log            构建命令、退出码、输出；GNU size（可用时）
+   ├─ static\cppcheck.log / analyzer.log / custom.log
+   ├─ flash\probe.log / backup.log / flash.log / verify.log（可用时还有分段镜像 image*）
+   ├─ test_N.log                            每条 tests 命令的独立日志
+   └─ serial\settings.json / capture.bin / capture.log / acceptance.json / verifier.log（或 verify.json）
 
 %LOCALAPPDATA%\wch-closed-loop\            （WCH_LOOP_DATA）
 ├─ skill\                                  install.ps1 安装的 Skill 副本（clone 就地使用时可不经此处）
@@ -32,13 +34,15 @@
 ├─ install_log\install_<时间>.log          自动安装记录
 ├─ reports\env_report.json                 doctor 最近一次自检报告
 └─ backups\<chip_uid>\
-   ├─ <YYYYMMDD_HHMMSS>_<size>_<base>.bin  整片备份（分块 dump 拼接；默认 size 取 probe FlashSize）
-   └─ manifest.json                        entries[]：file、base、size、chunk_bytes、sha256、uid、chip、chipid、
+   ├─ <stamp>_<runid>_<size>_<base>.bin     整片备份（分块 dump 拼接；默认 size 取 probe FlashSize）
+   ├─ ranges.json                          独立 backup.range 区域备份的清单（不解除整片备份要求）
+   └─ manifest.json                        entries[]：file、base、size、chunk_bytes、sha256、backend、uid、chip、chipid、
                                             created_local/utc、wlink_version、restore_cmd
 ```
 
-`run.json` 顶层字段：`schema_version、kind、run_id、verdict、exit_code、started_local/started_utc、finished_local、finished_utc、duration_s、skill_version、skill_root、data_root、host、profile{name,path,sha256,schema_version,vendor}、project_dir、project_git{available,commit,dirty,branch}、reports_dir、run_dir、tools、options、backup、fatal_error、problems[]、steps{...}、artifacts`。
-每一步包含 `status`（PASS/FAIL/SKIPPED/MANUAL）、`degraded`、`detail` 与 `data`（证据与日志相对路径）。任何一份历史报告都能对上是哪版 Skill、哪版 profile/代码、哪块板（UID）、哪个固件 sha256 跑出来的。
+`plan`、`backups` 只输出 JSON/报告，不创建 `runs\`；只有执行动作（run/build/check/probe/backup/flash/verify/reset/serial/test/restore）生成运行目录。
+`run.json` 顶层字段：`schema_version、kind、action、verdict、exit_code、scope、full_loop、backend、device_state、evidence{native_readback,function_asserted,custom_flash}、run_id、started_local/utc、finished_local/utc、duration_s、skill_version、skill_root、data_root、host、profile{name,path,sha256,schema_version,vendor}、project_dir、project_git{available,commit,dirty,branch}、reports_dir、run_dir、tools、options、backup、fatal_error、problems[]、steps{...}、artifacts`。
+每一步包含 `status`（PASS/FAIL/SKIPPED/MANUAL/UNAVAILABLE/WARN/NOT_REQUIRED）、`degraded`、`detail` 与可选的 `data`（证据与日志相对路径）。任何一份历史报告都能对上是哪版 Skill、哪版 profile/代码、哪块板（UID）、哪个固件 sha256 跑出来的。
 
 ## 结论与退出码
 
@@ -47,7 +51,7 @@
 | PASS | 0 | 所有启用的步骤通过（禁用/未配置的步骤 SKIPPED 不影响） |
 | FAIL | 1 | 有启用步骤失败，或运行中止（如芯片不匹配、备份失败） |
 | （用法错误） | 2 | profile 不存在/非法/非 WCH/缺必填字段/工程目录不存在（通常没有 run 报告） |
-| PARTIAL | 3 | 无失败，但有启用的步骤因可选工具缺失被降级跳过（典型：cppcheck 未安装） |
+| PARTIAL | 3 | 无失败，但存在降级/不可用步骤（如 cppcheck 未安装、未确认目标、未配置检查或测试） |
 | MANUAL | 4 | 无失败，验证器要求人工确认（不算自动 PASS） |
 
 ## 什么进 Git、什么不进

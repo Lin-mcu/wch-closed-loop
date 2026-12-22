@@ -1,0 +1,13 @@
+{
+  "vendor": "wch",
+  "chip": { "probe_match": null, "flash_base": null },
+  "openocd": { "config": "board.cfg" },
+  "flash": {
+    "tool": "openocd",
+    "erase": true,
+    "erase_block_bytes": null,
+    "address": null,
+    "preserve": []
+  },
+  "backup": { "mode": "first" }
+}

@@ -1,73 +1,38 @@
 ---
 name: wch-closed-loop
-description: 沁恒（WCH）芯片嵌入式闭环开发：代码→静态分析→编译→WCH-Link 烧录→回读校验→复位后串口/自定义验收。当用户要在 CH32 等沁恒工程上跑闭环、搭建或检查新电脑的开发环境（doctor）、把现有工程接入闭环（生成 profile）、排查烧录/串口无输出/乱码，或打包分发该流程时使用。WCH-only closed-loop: doctor, build, static analysis, wlink flash, readback verify, serial acceptance.
+description: Windows 下沁恒 WCH RISC-V MCU 工程分析、环境自检、构建、静态检查、wlink 或 OpenOCD 烧录、备份回读、串口和自定义功能验收。适用于任意可运行本地命令的 Agent。
 ---
 
 # wch-closed-loop
 
-仅支持**沁恒（WCH）芯片**的闭环流程 Skill；芯片型号、功能、原理图、工程结构由项目决定（通过项目 `wch-loop.profile.json` + 可选自定义验证器）。核心是 `scripts\` 下的确定性脚本，**任何 Agent 或纯命令行都能直接运行**；本文件只描述如何编排和解读。
+在 Skill 根目录运行 `scripts\wch-loop.cmd` 或 `scripts\wch-loop.ps1`，也可直接用 Windows PowerShell 5.1+ 调用。`.cmd` 使用进程级 `-ExecutionPolicy Bypass`，默认 `Restricted` 策略下也能直接运行。无需安装 Agent 插件。当前范围为 Windows x64、沁恒 RISC-V，实际芯片能力取决于工具、板卡和工程。当前实板验证过的公开配置只有 CH32V208（wlink 与 OpenOCD 路径；OpenOCD 需项目提供可信 board.cfg 与 `wch_loop_probe`）；其他芯片/板卡需按项目提供资料并单独验证。
 
-Skill 根目录记为 `<skill>`（本文件所在目录）。所有脚本 UTF-8 无 BOM、PowerShell 5.1+ 兼容、仅支持 Windows 10/11 x64。
-
-## 入口命令
+## 入口
 
 ```powershell
-# 1) 环境自检（只查不改）；-Fix 允许自动安装 Python/pyserial/cppcheck/make 并解压离线 GCC 压缩包
-powershell -ExecutionPolicy Bypass -File "<skill>\scripts\doctor.ps1"
-powershell -ExecutionPolicy Bypass -File "<skill>\scripts\doctor.ps1" -Fix [-OfflineDir <目录>] [-Hardware]
-
-# 2) 一键闭环（默认读 <project>\wch-loop.profile.json）
-powershell -ExecutionPolicy Bypass -File "<skill>\scripts\closed_loop.ps1" -ProfilePath "<project>\wch-loop.profile.json" -ProjectDir "<project>"
-
-# 3) 安装/更新/清理
-powershell -ExecutionPolicy Bypass -File "<skill>\scripts\install.ps1" -LinkAgents
-powershell -ExecutionPolicy Bypass -File "<skill>\scripts\update.ps1" [-Check | -FromZip <zip> | -FromDir <dir>]
-powershell -ExecutionPolicy Bypass -File "<skill>\scripts\prune.ps1" -ProjectDir "<project>" -Keep 30
+$project = 'D:\Project'
+.\scripts\wch-loop.cmd doctor -Task base
+.\scripts\wch-loop.cmd inspect -ProjectDir $project
+.\scripts\wch-loop.cmd build -ProjectDir $project
+.\scripts\wch-loop.cmd test -ProjectDir $project
+.\scripts\wch-loop.cmd run -ProjectDir $project
 ```
 
-## 工作流（每次任务按此顺序）
+若直接调用 `.ps1`，用 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\wch-loop.ps1 <操作> -ProjectDir $project`。逐条按需选择。最后一条可能写入硬件。旧入口 `scripts\closed_loop.ps1 -ProfilePath <json> -ProjectDir <dir>` 继续支持，默认操作为 run。所有操作和字段见 [配置与命令](references/profiles.md)。
 
-1. **先 doctor**：新电脑/新环境先跑 `doctor.ps1`（可 `-Fix`）。读输出或 `env_report.json`：
-   - 缺 host hard 项（Python/pyserial、WCH RISC-V GCC、make、wlink 等）→ 先按 `remedy` 修复，不硬跑闭环；
-   - 缺 cppcheck 不算致命：对应步骤会 `SKIPPED (degraded)`，闭环最多 `PARTIAL`。
-   - 没有板子/探针时也可以先只跑 doctor；需要芯片/UID 时用 `doctor.ps1 -Hardware`（结束时自动 `wlink reset quit`）。
-2. **定位或创建 profile**：项目根找 `wch-loop.profile.json`（其次 `profile.json`、`docs\wch-loop\wch-loop.profile.json`）。没有时：
-   - 先读 `references\profiles.md` 与 `references\hardware-onboarding.md`；
-   - 向同事收集最少信息：芯片型号、探针、构建命令与 bin 路径、调试/打印通道、主机 COM 口与波特率、期望现象；
-   - 从 `assets\profile_template.json` 复制并填写；功能/协议非内置 `[LED]/[DATA]` 时用自定义验证器（`serial.verifier="custom"`，见 `assets\custom_verifier_contract.md`）；
-   - **禁止**把 `vendor` 改为非 `wch`；不支持非沁恒芯片。
-3. **运行闭环**：`closed_loop.ps1`。步骤：`build → static_cppcheck → static_analyzer → probe → backup → flash → verify → serial`。
-   - `probe` 芯片不匹配会立即中止，绝不烧录；
-   - `flash.erase=true` 时 `backup.mode=first` 会校验/创建整片备份（`%LOCALAPPDATA%\wch-closed-loop\backups\<UID>\` + `manifest.json` + 恢复命令），备份失败中止烧录；
-   - `serial` 步骤默认用 `wlink reset quit` 触发复位后再采集（避免 wlink attach 时钟副作用），详见 `references\troubleshooting.md`。
-4. **解读报告并回复**：读 `reports\runs\<stamp>_<runid>\summary.md`（或 `run.json`）。退出码/结论：
-   - `PASS`(0)：闭环通过，给出关键证据（固件 sha256、芯片/UID、备份、回读 diffBytes=0、串口行数与主机间隔）；
-   - `PARTIAL`(3)：有可选工具缺失导致降级（通常是 cppcheck）→ 运行 `doctor.ps1 -Fix` 后重跑；
-   - `MANUAL`(4)：验证器要求人工确认，不算自动 PASS；
-   - `FAIL`(1)：按 `problems` 与失败步骤定位；常见原因查 `references\troubleshooting.md`；需要改代码时先说明修改点，改完重新跑完整闭环；
-   - `ABORT / exit 2`：profile/用法错误，修正后再跑。
-5. **收尾**：把项目 `wch-loop.profile.json`、`docs\wch-loop\board.md` 留在项目仓库；报告默认不入库（`reports\`）；如需里程碑留档，把 `summary.md` 摘录到 `docs\wch-loop\acceptance\`。备份文件不要放进仓库或聊天工具。
+## 工作流
 
-## 红线（必须遵守）
+1. 确认用户授权范围。新环境先做基础 doctor，再按需检查 build、check、wlink、openocd 或 serial。工具启动失败先区分运行权限和安装问题。只修复任务需要的依赖，完整 doctor 的其他缺项不阻断独立任务。
+2. inspect 仅读取工程线索。结合项目说明、工程文件、链接脚本、构建日志、BSP 和已有测试判断实际芯片、映射、构建和验收方法。优先使用已有命令。自动发现的命令和 Profile、Tcl、测试脚本都是可执行项目内容，执行前先核对。仅询问影响当前操作且无法确认的信息。
+3. 可以没有持久化 Profile。硬件信息可填写在临时文件并传入 -ProfilePath。模板在 assets，接线排查见 [接入指南](references/hardware-onboarding.md)。不要照搬参考芯片的地址、指令集、引脚、串口或日志格式。
+4. 需要烧录时优先使用 plan 检查现有镜像及地址。涉及恢复先用 backups 核实来源，只有明确授权才执行 restore。按需执行 build、check、probe、backup、flash、verify、reset、serial、test 或组合 run。涉及外设或网络协议时优先复用工程测试，也可以编写独立验收命令。失败后读取具体步骤、日志和证据，在授权范围内修复并重试。单独重新采集时无需重复烧录。需要比较资源时保留修改前后的 MAP 基线。相同错误先定位原因，不反复擦写。核对 evidence 与 device_state，清理本次临时调试改动，保留用户已有工作。
+5. 报告位于项目 reports/runs 下，latest.json 指向本次 run.json 和 summary.md。PASS(0) 仅指所选任务，必须结合 scope、full_loop、各步骤及实际断言解释。FAIL(1)、用法/中止(2)、PARTIAL(3)、MANUAL(4) 均不能当通过。构建不证明硬件，日志不证明物理引脚，人工项目单独说明。无需强制创建项目文档、提交 Git 或保留临时配置。
 
-- **只支持沁恒（WCH）芯片**；profile `vendor` 必须为 `wch`。不接非 WCH 芯片。
-- **探针芯片与 `chip.probe_match` 不匹配时绝不烧录**；没有备份（`backup.mode=first` 且 manifest 校验失败）绝不在擦除模式下烧录。
-- 不静默跳过失败步骤；不把 `PARTIAL`/`MANUAL` 说成 `PASS`。
-- 不擅自修改同事电脑的系统 PATH、不静默安装需要管理员权限的驱动；自动安装仅限 doctor `-Fix` 已列出的项，且先向用户说明。
-- 不直接编辑已安装的 Skill 目录（升级会覆盖）；通用改进写回 Skill 仓库并升版本。
-- 遇到串口乱码/零字节先查 `references\troubleshooting.md`，不要先怀疑硬件或改代码。
+## 红线
 
-## 按需阅读
+- 仅处理 WCH RISC-V。禁止对不匹配或身份不明的目标写入。检查映射、擦除粒度、Boot、配置和出厂数据。不得自动解除读保护或绕过失败的保护检查。
+- 默认 first 首次及换板先备份，备份失败禁止继续写入。不得为绕过失败将模式改成 off。显式豁免仅用于用户已确认的空白开发板。备份保存在本机，不发送到聊天或共享仓库。
+- 未经授权不安装工具或驱动，不改全局 PATH。install 默认只检查，完整 doctor -Fix 会安装依赖，先说明影响。仅修改 Skill 源仓库并维护 VERSION。
+- 无法完成步骤时说明原因。串口异常优先查看 [故障排查](references/troubleshooting.md)。设备复位会打断运行，遵守用户操作边界。
 
-| 文件 | 何时读 |
-|---|---|
-| `references\environment.md` | 某工具缺失、要手装/离线安装、环境变量、工具版本与检测顺序 |
-| `references\profiles.md` | 写/改 `wch-loop.profile.json`、自定义 flash/verify/reset/验证器 |
-| `references\hardware-onboarding.md` | 同事提供新板子/新原理图/新芯片，需要收集信息生成 `board.md`/profile |
-| `references\troubleshooting.md` | 任一步骤失败、串口无输出/乱码、wlink/备份/串口异常 |
-| `references\document-management.md` | 报告目录、保留清理、备份清单、哪些文档入 Git、脱敏 |
-| `references\maintainer-git.md` | 维护 Skill 仓库、发版 zip、Git 分发与更新（维护人） |
-
-## 已验证范围
-
-当前实测验证的 profile：`profiles\ch32v208_eth_rs485_mb.json`（CH32V208RBT6 / ETH-RS485-MB V1.03，WCH-LinkE，COM4=CH340 接板载 RS-485，PB3 LED 1 Hz + USART1 重映射 PB6/PB7 115200 打印，内置 `[LED]/[DATA]` 验证器）。其他沁恒芯片/板子/功能可通过 profile + 自定义验证器接入，首次跑通前视为未验证模板。
+维护和安装见 [README](README.md)、[环境说明](references/environment.md)、[文档管理](references/document-management.md) 和 [维护指南](references/maintainer-git.md)。
