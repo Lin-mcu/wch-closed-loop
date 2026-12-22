@@ -36,9 +36,10 @@ $result = [ordered]@{
     channel        = $channel
     action         = $Action
     device_state   = $deviceState
-    evidence       = @{native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
+    evidence       = @{isp_verify=[bool]$steps.verify.data.isp_verify;isp_unprotect=[bool]($steps.Contains('unprotect') -and $steps['unprotect'].status -eq 'PASS');native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
     scope          = $scope
     full_loop      = $complete
+    staged_acceptance = $(if ($steps.link_flash.data) { @{flash=$steps.link_flash.data;assertions_passed=($functional -and $verdict -eq 'PASS');device_reprobed=$false} })
     backend        = $backend
     run_id         = $stamp + '_' + $runId
     verdict        = $verdict
@@ -57,7 +58,7 @@ $result = [ordered]@{
     project_git    = @{ available = $gitInfo.available; commit = $gitInfo.commit; dirty = $gitInfo.dirty; branch = $gitInfo.branch }
     reports_dir    = $reportsRoot
     run_dir        = $runDir
-    tools          = [ordered]@{ openocd=(Copy-ToolInfo $openocd); wlink = (Copy-ToolInfo $wlink); gcc = (Copy-ToolInfo $gcc); make = (Copy-ToolInfo $make); cppcheck = (Copy-ToolInfo $cppcheck); python = (Copy-ToolInfo $python) }
+    tools          = [ordered]@{ wchisp=$ispTool; openocd=(Copy-ToolInfo $openocd); wlink = (Copy-ToolInfo $wlink); gcc = (Copy-ToolInfo $gcc); make = (Copy-ToolInfo $make); cppcheck = (Copy-ToolInfo $cppcheck); python = (Copy-ToolInfo $python) }
     options        = [ordered]@{ skip_flash = [bool]$SkipFlash; skip_serial = [bool]$SkipSerial; skip_static = [bool]$SkipStatic; serial_port_override = $SerialPort }
     backup         = $backupInfo
     fatal_error    = $fatalError
@@ -88,7 +89,8 @@ if ($fatalError) { [void]$md.Add('- Stop reason: ' + $fatalError) }
 [void]$md.Add('')
 [void]$md.Add('| Tool | Version | Path |')
 [void]$md.Add('|---|---:|---|---|')
-foreach ($tn in @('gcc', 'make', 'cppcheck', 'python', 'wlink', 'openocd')) {
+if ($ispTool) { [void]$md.Add("| wchisp SHA256 | $($ispTool.sha256) | $($ispTool.source) |") }
+foreach ($tn in @('gcc', 'make', 'cppcheck', 'python', 'wlink', 'openocd', 'wchisp')) {
     $ti = $result.tools[$tn]
     if ($ti) { [void]$md.Add('| ' + $tn + ' | ' + ($ti.version -replace '\|', '/') + ' | `' + $ti.path + '` |') } else { [void]$md.Add('| ' + $tn + ' | (not detected or not used) | |') }
 }
@@ -105,12 +107,21 @@ foreach ($k in $steps.Keys) {
 }
 [void]$md.Add('')
 [void]$md.Add('## Key evidence')
+if ($result.staged_acceptance) {
+    [void]$md.Add("- Linked ISP flash $FlashRunId, prior UID $priorUid, SHA256 $priorHash")
+    [void]$md.Add("- Current assertions passed: $($result.staged_acceptance.assertions_passed). Device identity not re-probed.")
+}
 [void]$md.Add("- Device state: $deviceState")
-[void]$md.Add("- Native readback: $($result.evidence.native_readback), functional assertion: $functional")
+[void]$md.Add("- ISP verify: $($result.evidence.isp_verify), ISP unprotect: $($result.evidence.isp_unprotect), native readback: $($result.evidence.native_readback), functional assertion: $functional")
+if ($Action -eq 'isp-unprotect') { [void]$md.Add('- WARNING: isp-unprotect is destructive; original firmware may be erased and no backup was possible while protected.') }
 [void]$md.Add('')
 if ($steps.build.status -eq 'PASS') { [void]$md.Add('- Firmware: `' + $steps['build'].data.bin + '` (' + $steps['build'].data.bin_bytes + ' B, sha256 `' + $steps['build'].data.bin_sha256 + '`)') }
 if ($steps.build.data.resources) { [void]$md.Add('- GNU size (bytes): ' + ($steps.build.data.resources | ConvertTo-Json -Compress)) }
 if ($steps.probe.status -eq 'PASS') { [void]$md.Add('- Chip: ' + $steps['probe'].data.chip_line + $(if ($steps['probe'].data.uid) { ', UID `' + $steps['probe'].data.uid + '`' } else { '' })) }
+if ($steps.Contains('unprotect') -and $steps['unprotect'].status -eq 'PASS' -and $steps['unprotect'].data) {
+    $ud = $steps['unprotect'].data
+    [void]$md.Add('- ISP unprotect: ' + $ud.before + ' -> ' + $ud.after + '; no flash performed (see `unprotect/unprotect.log`, `unprotect/after.log`)')
+}
 if ($backupInfo) {
     [void]$md.Add('- Backup: `' + $backupInfo.file + '` (' + $backupInfo.source + ', ' + $backupInfo.size + ' B, sha256 `' + $backupInfo.sha256 + '`)')
     [void]$md.Add('- Restore command: `' + $backupInfo.restore_cmd + '`')
@@ -148,12 +159,13 @@ if ($problems.Count -gt 0) { foreach ($p in $problems) { [void]$md.Add('- ' + $p
 [void]$md.Add('## Artifacts')
 [void]$md.Add('')
 [void]$md.Add('- `run.json`, `run.log`, `summary.md`, `env_report.json`')
-[void]$md.Add('- `build\build.log`, `static\cppcheck.log`, `static\analyzer.log`, `flash\probe.log`, `flash\flash.log`, `flash\verify.log`, `flash\backup.log`, `serial\verifier.log`, `serial\capture.log`, `serial\acceptance.json` (files depend on enabled steps)')
+[void]$md.Add('- `build\build.log`, `static\cppcheck.log`, `static\analyzer.log`, `flash\probe.log`, `flash\flash.log`, `flash\verify.log`, `flash\backup.log`, `unprotect\unprotect.log`, `unprotect\after.log`, `serial\verifier.log`, `serial\capture.log`, `serial\acceptance.json` (files depend on enabled steps)')
 [void]$md.Add('')
 [void]$md.Add('## Next steps')
 [void]$md.Add('')
 if ($verdict -eq 'PASS') {
     [void]$md.Add('- Only the listed successful checks passed. See scope and full_loop above.')
+    if ($Action -eq 'isp-unprotect') { [void]$md.Add('- Unprotect completed without flashing. Probe again and obtain separate authorization before flash or run.') }
 } elseif ($verdict -eq 'PARTIAL') {
     [void]$md.Add('- Review unavailable or degraded steps before retrying.')
 } elseif ($verdict -eq 'MANUAL') {

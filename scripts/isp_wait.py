@@ -1,0 +1,33 @@
+"""Acquire a WCH UART ISP boot window using only IDENTIFY, never erase/write."""
+import sys
+import time
+
+BODY = b"\xa1\x12\x00\x00\x00MCU ISP & WCH.CN"
+IDENTIFY = b"\x57\xab" + BODY + bytes([sum(BODY) & 255])
+
+
+def wait_isp(port, seconds, clock=time.monotonic):
+    end = clock() + seconds
+    pending = bytearray()
+    while clock() < end:
+        port.write(IDENTIFY)
+        pending.extend(port.read(64))  # 10 ms timeout, including partial frames
+        while len(pending) >= 9:
+            if pending[:4] == b"\x55\xaa\xa1\x00":
+                size = int.from_bytes(pending[4:6], "little")
+                if 2 <= size <= 64:
+                    if len(pending) < size + 7:
+                        break
+                    if sum(pending[2:6+size]) & 255 == pending[6+size]:
+                        return pending[6:8].hex()
+            del pending[0]
+    raise TimeoutError("No ISP handshake. Check UART pins, power cycle and no-key option; "
+                       "if unsupported, set BOOT/ISP jumper per board manual before power-up.")
+
+
+if __name__ == "__main__":
+    import serial
+
+    with serial.Serial(sys.argv[1], 115200, timeout=0.010, write_timeout=1) as uart:
+        uart.reset_input_buffer()
+        print(wait_isp(uart, float(sys.argv[2])))

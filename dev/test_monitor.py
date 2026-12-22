@@ -1,5 +1,6 @@
 """Local loopback only; no board, driver, installed skill or external service."""
 import json
+import runpy
 from pathlib import Path
 import socket
 import subprocess
@@ -9,6 +10,28 @@ import time
 import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "scripts/wch-loop.ps1"
+
+
+class IspWaitTest(unittest.TestCase):
+    def test_resync_and_fragmented_reply(self):
+        wait = runpy.run_path(str(CLI.with_name("isp_wait.py")))["wait_isp"]
+        frames = iter([b"", bytes.fromhex("55 aa a1 00 02 00 82 16 00"),
+                       b"noise\x55", bytes.fromhex("aa a1 00 02 00 82 16 3b")])
+        sent = []
+        uart = type("Fake", (), {"write": staticmethod(sent.append),
+                                 "read": lambda self, n: next(frames)})()
+        self.assertEqual(wait(uart, 1), "8216")
+        self.assertEqual(len(sent), 4)
+        for frame in sent:
+            self.assertEqual(frame[:5], b"\x57\xab\xa1\x12\x00")
+            self.assertEqual(sum(frame[2:-1]) & 255, frame[-1])
+
+    def test_timeout(self):
+        wait = runpy.run_path(str(CLI.with_name("isp_wait.py")))["wait_isp"]
+        uart = type("Silent", (), {"write": lambda self, data: None,
+                                   "read": lambda self, n: b""})()
+        with self.assertRaisesRegex(TimeoutError, "jumper"):
+            wait(uart, 2, iter(range(4)).__next__)
 
 
 class MonitorTest(unittest.TestCase):

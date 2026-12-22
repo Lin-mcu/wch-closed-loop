@@ -2,6 +2,18 @@
 
 格式参考 Keep a Changelog；版本号遵循 SemVer。
 
+## [1.4.1] - 2026-12-22
+
+- 统一 wchisp 发现和自检，复用受测 runtime，增加独立离线及 HTTPS 修复、哈希核验、版本与来源记录。ready 模式按需检查依赖。
+- 改进串口占用、启动及备份提示。可用 -FlashRunId 关联分阶段的下载与功能验收，保留独立验证范围。
+- 整合 1.4.0 实测后的保护检测及独立操作，重新打包。本版仅主机与离线验证。
+
+## [1.4.0] - 2026-12-22
+
+- 新增可选 UART ISP 后端 wchisp，支持限时等待上电握手、手动进入和已进入 ISP 三种场景。操作前提示跳线或重新上电条件。
+- 加入 ISP 计划检查、同设备整片备份核验、协议校验和离线模拟。仅支持从 Code Flash 起点写入一段，不支持 ISP 导出或恢复。已在 CH32V208WBU6 上实板验证只读 probe、受保护目标拦截、修复版 wchisp（nightly 2026-11-15）解除保护、解除后 probe、单镜像 flash 和 ISP verify；`wchisp 0.3.0` release 的 `WriteConfig` 长度缺陷导致解除保护无效，需用修复构建。
+- 新增显式 `isp-unprotect` 独立操作：要求 `-ConfirmUnprotect`，执行前核对 BootLoader、型号、UID 与 RDPR/WRP 保护状态，调用 `wchisp config unprotect` 并重新 `info` 确认；单独记录 `unprotect\unprotect.log`、`unprotect\after.log` 和报告，不自动续烧。保护状态解析补充 `write_protected`。
+
 ## [1.3.1] - 2026-12-22
 
 - 精简使用和维护说明，合并最小配置、报告管理及首板接入指引，移除重复模板。运行脚本与 1.3.0 相同，无新增实板验证。

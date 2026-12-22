@@ -1,12 +1,14 @@
 #requires -Version 5.1
 # Project runner. See references/profiles.md for action and backend contracts.
 param(
-    [ValidateSet('init','monitor','debug','plan','backups','restore','run','inspect','build','check','probe','backup','flash','verify','reset','serial','test')]
+    [ValidateSet('init','monitor','debug','plan','backups','restore','run','inspect','build','check','probe','backup','flash','verify','reset','serial','test','isp-unprotect')]
     [string]$Action = 'run',
     [switch]$Hardware,
     [switch]$Full,
     [switch]$Save,
+    [switch]$ConfirmUnprotect,
     [switch]$SkipMonitor,
+    [string]$FlashRunId,
     [string]$BackupId,
     [string]$BuildCommand,
     [string]$Image,
@@ -34,6 +36,9 @@ function Stop-Usage([string]$msg, [int]$code = 2) {
     Write-Host ("ERROR: " + $msg)
     exit $code
 }
+if ($FlashRunId -and ($Action -notin 'test','monitor','serial' -or $FlashRunId -notmatch '^\d{8}_\d{6}_[0-9a-f]{6}$')) { Stop-Usage 'Use -FlashRunId yyyyMMdd_HHmmss_xxxxxx with test, monitor or serial' }
+if ($ConfirmUnprotect -and $Action -ne 'isp-unprotect') { Stop-Usage '-ConfirmUnprotect applies to isp-unprotect only' }
+if ($Action -eq 'isp-unprotect' -and !$ConfirmUnprotect) { Stop-Usage 'isp-unprotect requires -ConfirmUnprotect after explicit user authorization' }
 
 function Convert-HexOrIntToInt64($value) {
     if ($null -eq $value) { return 0 }
@@ -122,7 +127,7 @@ $doBuild = $Action -in 'run','build'
 $doFlash = $restore -or $Action -eq 'flash' -or ($Action -eq 'run' -and !$SkipFlash)
 $doVerify = $preview -or $doFlash -or $Action -eq 'verify'
 $doBackup = $doFlash -or $Action -eq 'backup'
-$doProbe = $doBackup -or ($doVerify -and (!$preview -or $Hardware)) -or $Action -in 'probe','reset','debug'
+$doProbe = $doBackup -or ($doVerify -and (!$preview -or $Hardware)) -or $Action -in 'probe','reset','debug','isp-unprotect'
 $SkipStatic = $SkipStatic -or $Action -notin 'run','check'
 $SkipSerial = $SkipSerial -or $Action -notin 'run','serial'
 if ($SerialPort -and !$profile.serial) { $profile | Add-Member NoteProperty serial ([pscustomobject]@{port=$SerialPort}) -Force }
@@ -160,7 +165,23 @@ if ($channel) {
 $debugOnly = $Action -eq 'debug'
 if ($debugOnly -and !$profile.chip.model -and !$profile.chip.probe_match) { Stop-Usage 'Set target model or probe_match for debug' }
 $backend = if ($debugOnly) { 'openocd' } elseif ($profile.flash.tool) { $profile.flash.tool } else { 'wlink' }
-if ($doProbe -and $backend -notin 'wlink','openocd') { Stop-Usage 'Expected flash.tool wlink or openocd' }
+$isIsp = $backend -eq 'wchisp'
+if (($doProbe -or $preview) -and $backend -notin 'wlink','openocd','wchisp') { Stop-Usage 'Expected flash.tool wlink, openocd or wchisp' }
+if ($Action -eq 'isp-unprotect' -and !$isIsp) { Stop-Usage 'isp-unprotect requires flash.tool=wchisp' }
+if ($isIsp -and ($doProbe -or $preview)) {
+    . (Join-Path $PSScriptRoot 'lib\isp.ps1')
+    $ispMode = if ($profile.wchisp.boot_mode) { $profile.wchisp.boot_mode } else { 'manual' }
+    $ispPort = "$($profile.wchisp.port)"
+    $ispId = $null
+    if ($ispMode -notin 'power_on','manual','ready') { Stop-Usage 'Expected wchisp.boot_mode power_on, manual or ready' }
+    if ($restore -or $Action -eq 'backup') { Stop-Usage 'wchisp cannot dump or restore Code Flash. Use a readback-capable probe.' }
+    if ($doProbe -and $profile.reset.mode -and $profile.reset.mode -notin 'none','auto') { Stop-Usage 'For UART ISP omit reset.mode or use none' }
+    if ($Action -eq 'isp-unprotect') {
+        if (!$profile.chip.model -and !$profile.chip.probe_match) { Stop-Usage 'Set chip.model or chip.probe_match before isp-unprotect' }
+        if (-not "$($profile.chip.uid)".Trim()) { Stop-Usage 'Set chip.uid before isp-unprotect' }
+        if ($ispPort -notmatch '^COM[1-9][0-9]*$') { Stop-Usage 'Set wchisp.port (COM number) before isp-unprotect' }
+    }
+}
 if ($BuildCommand) { $profile.build | Add-Member NoteProperty cmd $BuildCommand -Force }
 if ($Image) {
     if ($profile.flash.images) { Stop-Usage 'Cannot override multiple images with -Image' }
@@ -217,7 +238,7 @@ if ($ReportsDir) {
 $stamp = Get-LocalStamp
 $runId = -join (1..6 | ForEach-Object { '{0:x}' -f (Get-Random -Minimum 0 -Maximum 16) })
 $runDir = Join-Path $reportsRoot ("runs\" + $stamp + "_" + $runId)
-foreach ($sub in @('', 'build', 'flash', 'serial', 'static')) {
+foreach ($sub in @('', 'build', 'flash', 'serial', 'static', 'unprotect')) {
     $d = if ($sub) { Join-Path $runDir $sub } else { $runDir }
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 }
@@ -298,14 +319,14 @@ if ($backend -eq 'wlink' -and $profile.wlink.device) {
     if ($profile.wlink.device -notmatch '^[0-9a-f]{4}:[0-9a-f]{4}:[a-z0-9_-]+$') { Stop-Usage 'Expected stable wlink.device VID:PID:SERIAL' }
     $deviceArgs = @('-d',"$($profile.wlink.device)")
 }
-$needReset = $doSerial -and $profile.serial.verifier -ne 'none' -and ($profile.reset.mode -eq 'wlink_reset_quit' -or (!$profile.reset.mode -and $Action -eq 'run' -and $doFlash))
+$needReset = !$isIsp -and $doSerial -and $profile.serial.verifier -ne 'none' -and ($profile.reset.mode -eq 'wlink_reset_quit' -or (!$profile.reset.mode -and $Action -eq 'run' -and $doFlash))
 if ($doFlash -and $null -ne $profile.flash.erase -and "$($profile.flash.erase)" -notin 'true','false') { Stop-Usage 'flash.erase must be true or false' }
 if ($backend -eq 'wlink' -and ($doProbe -or $needReset)) { $wlink = Find-Wlink }
 if ($backend -eq 'openocd' -and ($doProbe -or $needReset)) { $openocd = Find-OpenOcd $profile.openocd.path }
 if (($doBuild -and "$($profile.build.detect_tools)" -ne "false") -or (!$SkipStatic -and $profile.static.analyzer)) { $gcc = Find-Gcc }
 if ($doBuild -and "$($profile.build.detect_tools)" -ne "false") { $make = Find-Make }
 if (!$SkipStatic -and $profile.static.cppcheck) { $cppcheck = Find-Cppcheck }
-if ($doSerial -or $channel -in 'tcp','udp') { $python = Find-Python }
+if (($isIsp -and $doProbe -and $ispMode -ne 'ready') -or $doSerial -or $channel -in 'tcp','udp') { $python = Find-Python }
 Log ("=== wch-closed-loop " + $skillVersion + " | profile=" + $profile.name + " | run=" + $stamp + "_" + $runId + " ===")
 Log ("project=" + $projectDirFull)
 Log ("profile=" + $profileFile)
@@ -320,13 +341,58 @@ try {
     $stage='lock'
     if ($channel -and $channel -ne 'none' -and $profile.monitor.resource) { Enter-LoopLock "monitor:$($profile.monitor.resource)" }
     Enter-LoopLock "project:$($projectDirFull.TrimEnd('\'))"
-    if ($doProbe -or $needReset -or $channel -eq 'sdi') {
+    if ($FlashRunId) {
+        $stage='link_flash'
+        $prior=Read-JsonFile (Join-Path $reportsRoot "runs\$FlashRunId\run.json")
+        $priorUid=$prior.steps.probe.data.uid
+        $priorHash=$prior.steps.verify.data.sha256
+        if ($prior.run_id -ne $FlashRunId -or $prior.project_dir -ne $projectDirFull -or $prior.backend -ne 'wchisp' -or
+            $prior.verdict -ne 'PASS' -or $prior.steps.flash.status -ne 'PASS' -or !$prior.evidence.isp_verify -or
+            !$priorUid -or $priorHash -notmatch '^[a-f0-9]{64}$') { throw 'Expected successful verified ISP flash report for this project' }
+        $priorModel=$prior.steps.probe.data.chip_line
+        if (($profile.chip.model -and $profile.chip.model -ne $priorModel) -or
+            ($profile.chip.probe_match -and $priorModel -notmatch $profile.chip.probe_match)) { throw 'Linked flash model mismatch' }
+        if ($profile.chip.uid -and $profile.chip.uid -ne $priorUid) { throw 'Linked flash UID mismatch' }
+        $imagePath=$prior.steps.plan.data.segments[0].file
+        if (!$imagePath -or (Get-Sha256 $imagePath) -ne $priorHash) { throw 'Linked firmware missing or changed' }
+        Set-Step 'link_flash' 'INFO' "Prior ISP write $FlashRunId; current device not re-probed" $false @{run_id=$FlashRunId;uid=$priorUid;sha256=$priorHash}
+    }
+    if ($isIsp -and ($doProbe -or $preview)) {
+        $hint = switch ($ispMode) {
+            'power_on' { 'No-key UART ISP must be enabled. Power-cycle at the wait prompt. If unsupported, use manual BOOT jumper mode.' }
+            'manual' { 'Before download set BOOT/ISP jumper or hold the board ISP key per manual. Power-cycle at the wait prompt. Restore normal boot after entry.' }
+            'ready' { 'Target must already be in ISP. Without no-key support use the BOOT jumper or ISP key before connecting.' }
+        }
+        Set-Step 'isp_entry' 'INFO' $hint $false @{port=$ispPort;mode=$ispMode}
+        if ($doFlash -or $preview) {
+            $notice = 'UART ISP cannot create a full backup. First use and board changes require a verified full backup from a capable probe.'
+            if ($backupMode -eq 'always') { $notice += ' This backend cannot satisfy backup.mode=always.' }
+            elseif ($profile.chip.uid -and $backupMode -ne 'off') {
+                try {
+                    $uidHint=$profile.chip.uid
+                    $candidate=Get-BackupCatalog | Where-Object { $_.valid -and $_.uid -eq $uidHint } | Select-Object -First 1
+                    if ($candidate) { $notice += ' UID candidate found. Model and range still need probe confirmation.' }
+                    else { $notice += ' No valid backup found for configured UID.' }
+                } catch { $notice += ' Cannot inspect backup catalog.' }
+            }
+            Set-Step 'isp_backup_hint' 'INFO' $notice
+        }
+        if ($doProbe) {
+            $stage='isp_tool'
+            $ispTool = Find-IspTool $profile.wchisp
+            if (!$ispTool) { throw 'Missing wchisp.exe. Run doctor -Task wchisp or set wchisp.path.' }
+            $ispExe=$ispTool.path
+            if (!$ispTool.tested_build) { Log 'External build: confirm chip support and WriteConfig fix before unprotect. Release 0.3.0 can falsely report success.' }
+            Log "wchisp $($ispTool.version) via $($ispTool.source) SHA256=$($ispTool.sha256)"
+            $ispArgs = @('-s','-p',$ispPort)
+        }
+    } elseif ($doProbe -or $needReset -or $channel -eq 'sdi') {
         $probeKey=if ($backend -eq 'wlink' -and $profile.wlink.device) { $profile.wlink.device } else { 'default' }
         Enter-LoopLock "probe:$probeKey"
     }
 
     $envReportPath = Join-Path $runDir 'env_report.json'
-    Write-JsonFile $envReportPath @{kind='task_tools';action=$Action;gcc=$gcc;make=$make;wlink=$wlink;openocd=$openocd;python=$python;cppcheck=$cppcheck}
+    Write-JsonFile $envReportPath @{kind='task_tools';wchisp=$ispTool;action=$Action;gcc=$gcc;make=$make;wlink=$wlink;openocd=$openocd;python=$python;cppcheck=$cppcheck}
     . (Join-Path $PSScriptRoot 'lib\build.ps1')
     if ($profile.static.policy -eq 'off') { $SkipStatic = $true }
     if ($stage -eq 'lock' -and $fatalError) {
@@ -345,7 +411,10 @@ try {
         $stage = 'probe'
         if (($doFlash -or $preview) -and $profile.chip.probe_match -and ('' -match $profile.chip.probe_match)) { throw 'Target pattern must identify a chip' }
         if (($backend -eq 'openocd' -and !$openocd) -or ($backend -eq 'wlink' -and !$wlink)) { throw "$backend unavailable $script:LastToolError" }
-        $probeInfo = Get-TargetIdentity
+        if ($isIsp) {
+            $ispId = Start-IspEntry
+            $probeInfo = Get-IspTarget
+        } else { $probeInfo = Get-TargetIdentity }
         Write-Utf8Lines (Join-Path $runDir 'flash\probe.log') $probeInfo.log
         $model = $probeInfo.chip_line
         if ($profile.chip.model -and $model -notmatch ('(?<![A-Za-z0-9])' + [regex]::Escape($profile.chip.model) + '(?![A-Za-z0-9])')) { throw "Target model mismatch: $model" }
@@ -385,6 +454,26 @@ try {
             Set-Step 'debug' 'PASS' ("PC=$pcVal SP=$spVal; $finishNote") $false @{log='debug.log'; pc=$pcVal; sp=$spVal; pc_raw=$pcRaw; sp_raw=$spRaw; snapshot=$extraLines; reset_after=$debugResetAfter}
         }
         } else { $probeInfo = @{capacity=0} }
+        if ($Action -eq 'isp-unprotect') {
+            $stage = 'unprotect'
+            $beforeUnprotect = $probeInfo
+            if ($beforeUnprotect.protection -eq 'unprotected') { throw 'Target is already unprotected; no unprotect performed' }
+            if ($beforeUnprotect.protection -notin 'protected','write_protected') {
+                throw "Cannot confirm protection state: $($beforeUnprotect.protection); no unprotect performed"
+            }
+            Log 'WARNING: isp-unprotect is destructive; original firmware may be erased and cannot be recovered.'
+            Log 'WARNING: No backup is possible while protected. After unprotect, probe again and obtain separate authorization before flash.'
+            $ur = Invoke-Exe $ispExe ($ispArgs + @('config','unprotect')) 300
+            Write-Utf8Lines (Join-Path $runDir 'unprotect\unprotect.log') $ur.lines
+            if ($ur.code) { throw "wchisp unprotect failed (exit $($ur.code)); inspect unprotect\unprotect.log" }
+            Start-Sleep -Milliseconds 500
+            $afterUnprotect = Get-IspTarget
+            Write-Utf8Lines (Join-Path $runDir 'unprotect\after.log') $afterUnprotect.log
+            if ($afterUnprotect.identity -ne $beforeUnprotect.identity) { throw 'ISP identity changed after unprotect' }
+            if ($afterUnprotect.protection -ne 'unprotected') { throw "Unprotect not confirmed: protection=$($afterUnprotect.protection); use a wchisp build with the WriteConfig fix (0.3.0 release is known broken)" }
+            $probeInfo = $afterUnprotect
+            Set-Step 'unprotect' 'PASS' ("$($beforeUnprotect.protection) -> $($afterUnprotect.protection); no flash performed; separate authorization required") $false @{before=$beforeUnprotect.protection; after=$afterUnprotect.protection; uid=$afterUnprotect.uid; chip_line=$afterUnprotect.chip_line; chipid=$afterUnprotect.chipid; log='unprotect\unprotect.log'; after_log='unprotect\after.log'}
+        }
         $stage = 'plan'
         if ($doBackup -or $doVerify) {
             if ("$($profile.chip.flash_base)".Trim() -eq '') { throw 'Set chip.flash_base (zero allowed)' }
@@ -413,6 +502,7 @@ try {
                 if ($doFlash -and $probeInfo.flash_protected -match '^(true|yes|on|1)$') { throw 'Flash protected' }
                 if (!$python -and ($artifacts.file -match '\.(hex|elf)$')) { $python = Find-Python }
                 $plan = @(Get-WritePlan)
+                if ($isIsp) { Assert-IspPlan }
                 if ($plan.Count -gt 1 -and $profile.verify.custom_cmd) { throw 'Custom verification requires one image' }
                 if ($preview -and (!$profile.chip.probe_match -or ($backend -eq 'wlink' -and !$profile.chip.wlink_chip))) {
                     Set-Step 'target_config' 'UNAVAILABLE' 'Target match or wlink family missing' $true
@@ -430,7 +520,7 @@ try {
         $stage = 'flash'
         $protectedBefore = @(Get-PreserveHashes 'before')
         $writeStarted = $true
-        Write-PlannedImages
+        if ($isIsp) { Invoke-IspImage 'flash' } else { Write-PlannedImages }
         Set-Step 'flash' 'PASS' "$backend wrote $($plan.Count) segment(s)" $false @{log='flash\flash.log'}
         if ($protectedBefore.Count) {
             $stage = 'preserve'
@@ -446,7 +536,18 @@ try {
     }
     $stage = 'reset'
     $deferOcd = $doFlash -and $backend -eq 'openocd' -and $needReset -and $profile.reset.timing -ne 'before_capture' -and (!$profile.serial.verifier -or $profile.serial.verifier -eq 'capture')
-    if (!$debugOnly -and !$preview -and $doProbe -and !$doSerial -and $Action -ne 'reset' -and $profile.reset.mode -eq 'custom') {
+    if ($isIsp) {
+        if ($Action -eq 'reset') {
+            $rr=Invoke-Exe $ispExe ($ispArgs + @('reset')) 30
+            if ($rr.code) { throw "ISP reset failed: $($rr.text)" }
+        }
+        if ($Action -eq 'reset' -or ($doFlash -and $profile.reset.mode -ne 'none')) {
+            Set-Step 'reset' 'INFO' 'wchisp requested reset; confirm APP via monitor or tests'
+            $deviceState='ISP reset requested, APP startup unconfirmed'
+        } elseif ($Action -eq 'isp-unprotect') {
+            $deviceState='unprotect confirmed; no flash performed'
+        } elseif ($doProbe) { $deviceState='ISP session, no reset requested' }
+    } elseif (!$debugOnly -and !$preview -and $doProbe -and !$doSerial -and $Action -ne 'reset' -and $profile.reset.mode -eq 'custom') {
         if (!$profile.reset.custom_cmd) { throw 'Missing reset.custom_cmd' }
         $rr = Invoke-CmdLine $profile.reset.custom_cmd $projectDirFull
         if ($rr.code) { throw "Custom reset exit $($rr.code)" }
@@ -483,8 +584,9 @@ finally {
     elseif ($resetViaSerial -and $serialOk) { $deviceState = 'reset triggered during serial capture' }
     elseif (!$doProbe -and !$resetViaSerial) { $deviceState = 'not accessed by programmer' }
     elseif ($writeStarted -and $fatalError) { $deviceState = 'unknown after write; no automatic recovery' }
-    else { $deviceState = 'unconfirmed' }
-    if ($fatalError -and !$writeStarted -and !$debugOnly -and $steps.probe.status -eq 'PASS' -and $profile.reset.recover_read_failure -eq $true -and $profile.reset.mode -ne 'none') {
+    elseif ($Action -eq 'isp-unprotect' -and $fatalError) { $deviceState = 'unprotect failed or unconfirmed; inspect device' }
+    elseif (!$isIsp -or !$deviceState) { $deviceState = 'unconfirmed' }
+    if (!$isIsp -and $fatalError -and !$writeStarted -and !$debugOnly -and $steps.probe.status -eq 'PASS' -and $profile.reset.recover_read_failure -eq $true -and $profile.reset.mode -ne 'none') {
         try {
             if ($backend -eq 'openocd') { $cleanup = Invoke-OpenOcd 'resume' $probeInfo.identity }
             else {

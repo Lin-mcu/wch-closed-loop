@@ -18,7 +18,7 @@
 
 ## 工程与安全
 
-- init 默认仅输出构建草稿，-Save 仅在没有 Profile 时写入。可选 wch-loop.local.json 覆盖已有配置节中的 serial.port、wlink.device、openocd.path、monitor.host/port/bind。不要提交本地路径。显式 -SerialPort 优先。
+- init 默认仅输出构建草稿，-Save 仅在没有 Profile 时写入。可选 wch-loop.local.json 覆盖已有配置节中的 serial.port、wlink.device、openocd.path、wchisp.port/path、monitor.host/port/bind。不要提交本地路径。显式 -SerialPort 优先。
 - 程序使用 Windows 当前会话命名互斥锁，按项目路径、探针选择、UID、串口和可选 monitor.resource 协调。竞争时立即中止。同一设备请保持一致的探针选择方式。外部工具及其他会话不受该锁约束。
 - OpenOCD 板级 cfg 可实现可选的 `wch_loop_protection`，返回 unprotected、unknown、read_protected、write_protected 或 protected（`assets\openocd_probe.tcl` 有契约注释）；未实现时按 unknown 处理。明确保护会阻止备份或写入，不自动解锁；unknown 在写入类动作记录 WARN、只读动作记录 INFO。已知寄存器缓存异常须经原生回读确认，跳过回读则 PARTIAL。run 的通用 capture 默认先开串口再触发复位，reset.timing=before_capture 可用原时序。
 - restore 默认按 preserve 跳过保护区，只有具备可靠扇区配置的 OpenOCD 可执行分段恢复。保护区与写入共享擦除块时拒绝。无保护区时恢复完整备份。**restore -Full 会覆盖保护区**，仅在已明确授权覆盖其数据时使用。仅恢复程序 Flash，不包含独立存储或选项字节。
@@ -65,7 +65,7 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 
 | 操作 | 范围 |
 |---|---|
-| doctor -Task base | 系统、PowerShell、脚本与数据目录。另可选 build、check、serial、wlink、openocd、all。build 按标准 GCC + Make 环境诊断，自带构建脚本按实际退出码判断 |
+| doctor -Task base | 系统、PowerShell、脚本与数据目录。另可选 build、check、serial、wlink、openocd、wchisp、all。build 按标准 GCC + Make 环境诊断，自带构建脚本按实际退出码判断 |
 | init | 输出最小构建草稿 JSON；`-Save` 仅在无 Profile 时写入 `wch-loop.profile.json`；唯一候选才填 cmd/bin，否则为 null |
 | inspect | 输出 JSON，包括构建候选、工程文件、已有产物和未确认线索。无运行报告，不执行构建 |
 | monitor | 按 `monitor` 配置采集日志（command/tcp/udp/serial/sdi）；无打印通道时可省略 |
@@ -73,6 +73,7 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 | build | 运行项目命令并确认产物，可传 -BuildCommand 和 -Image |
 | check | 按 static 执行，不编译整个工程 |
 | probe / backup | 探测目标 / 强制创建新备份 |
+| isp-unprotect | 仅显式确认后解除 UART ISP 代码保护；需要 `flash.tool=wchisp`、`chip.uid` 和 `-ConfirmUnprotect`，不自动烧录 |
 | flash | 使用已有产物，检查目标、备份、写入和按配置验证，不重新编译 |
 | verify | 独立回读已有产物，即使 verify.mode 为 none 也会验证 |
 | reset | 按工具复位 |
@@ -108,6 +109,60 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 - flash.erase 默认 true。wlink 首段传 -e，可能整片擦除，后续段不再指定 -e。只指定 APP 偏移不能保护 Boot。flash.preserve 为含 address 和 size 的区域数组。wlink 和自定义烧录无法由框架保证擦除边界，声明保护区后拒绝相应写入。OpenOCD 按确认的均匀擦除块取整检查。相交的段或擦除块需由工程先合并。擦除块内未写入的间隙数据可能丢失。多段操作不具备掉电原子性。
 - backup.mode 默认 first，在每次写入前创建或复核整片备份，即使 erase=false。always 每次新建，manual 仅接受已核验备份，off 只供明确豁免的空白开发板。UID 缺失或不可用时不复用。独立 backup 可用 backup.range.address 和 backup.range.size 只读指定区域，单独记入 ranges.json，不用于解除整片备份要求。backup.dir 可选，默认在 WCH_LOOP_DATA 或本地应用数据目录下。backup.chunk_bytes 默认 32768。显式 backup.size_bytes 必须与整片容量一致。
 - verify.mode 默认 dump_compare，可选 none。保留单 BIN 的 flash.custom_cmd 和单段 verify.custom_cmd，命令可读取 WCH_LOOP_BIN。自定义烧录另提供 WCH_LOOP_ADDRESS，必须由项目确认工具实际写入和擦除行为。不要使用未审查的命令。
+
+## 串口 ISP
+
+先查目标的封装、原厂 BootLoader、ISP 引脚和启动配置。使用 UART 电平匹配的 TX/RX 交叉连接并共地。普通日志端口不一定是 ISP 端口。工具支持范围由 [wchisp 设备库](https://github.com/ch32-rs/wchisp/tree/main/devices) 和实际 BootLoader 决定，Skill 不设置型号白名单。
+
+| `wchisp.boot_mode` | 接入前告诉用户 | 脚本行为 |
+|---|---|---|
+| `power_on` | 已确认启用串口免按键。看见等待提示后，保持 USB 串口连接，只给目标板断电再上电。 | 限时重复发送识别请求，使用上电握手窗口 |
+| `manual`（默认） | 不支持免按键或能力不明时，按板卡手册提前设置 BOOT 跳线或按住 ISP 键，在等待时上电。进入后按手册恢复正常启动条件。 | 使用相同的识别等待，用户负责启动条件 |
+| `ready` | 板卡已由固件、按键或其他工具进入 ISP，释放 COM 口后再运行。 | 直接调用 wchisp，不发送额外等待帧 |
+
+例如部分 CH582/583/584/585 支持上电免按键，可能仅约 40 ms 检测窗口，详见[蓝牙系列接线与启动说明](https://www.cnblogs.com/debugdabiaoge/p/18814305)。确认芯片配置，不能凭型号或空片首次成功推断。无 BOOT 引脚的型号按手册选择软件入口。脚本不会切换供电、配置选项字节或自动解锁。
+
+使用可信的 [wchisp CLI](https://github.com/ch32-rs/wchisp)，依次查找 `wchisp.path`、`WCHISP_PATH`、用户 runtime 的受测构建、随包工具（如有）和 PATH。显式路径无效时先修正路径。运行报告的 `tools.wchisp` 记录来源、版本、SHA-256 和是否命中受测构建。外部版本缺少版本信息时显示 unknown，可用 `wchisp.sha256` 自行锁定。以下是合并到已有工程 Profile 的片段，COM6 仅为示例。
+
+```json
+{
+  "flash": {"tool": "wchisp"},
+  "wchisp": {"port": "COM6", "boot_mode": "power_on", "timeout_s": 30}
+}
+```
+
+1. 用 `plan` 离线确认 `build.bin`、`chip.model` 或 `chip.probe_match`、`chip.flash_base` 及容量。基址必须为物理 Code Flash 起点。仅允许从该处开始的单段镜像，wchisp 从相对偏移 0 写入。擦除可能涉及整个程序区，不能用于需保留 Boot、参数区或偏移 APP 的工程。
+2. 获准后用 `probe` 查型号、UID、容量和 `flash/probe.log` 中的 BTVER。`manual` 和 `power_on` 使用 115200 波特率，校验识别应答后释放串口，再由 wchisp 重新打开并核对芯片 ID。若重开串口触发复位，需检查控制线。超时先检查供电、串口反向供电、启动配置与 TX/RX 引脚。
+3. 首次和换板先经支持回读的探针完成整片备份。`first` 按 UID、型号、基址、大小和 SHA-256 复核已有备份。各工具标识格式可能不同，无法匹配时停止写入。wchisp 无整片导出，无法执行 `backup`、`restore` 或 `always` 备份。
+4. 获准后用 `flash` 写入并校验，或用 `run` 串联构建和功能断言。单独 `verify` 需要目标处于 ISP。省略 `verify.mode` 或使用 `isp`。成功依据为工具退出码和 `Verify OK`，报告记录 `evidence.isp_verify=true`、`native_readback=false`。默认由 wchisp 请求复位，`reset.mode=none` 保持 ISP。同一 COM 口可继续用于 monitor，但重新打开可能错过启动首行。可用周期日志或业务请求确认 APP。
+
+### 解除代码保护（显式操作）
+
+`probe`、`flash`、`run` 不会自动解除代码保护；检测到 RDPR 或 WRP 保护时写入会在擦除前中止。仅在用户明确授权后，单独执行：
+
+```powershell
+.\scripts\wch-loop.cmd isp-unprotect -ProjectDir D:\Project -ConfirmUnprotect
+```
+
+- 仅适用于 `flash.tool=wchisp`。Profile 必须填写 `wchisp.port`、`chip.model` 或 `chip.probe_match`，以及 `chip.uid`；目标必须能在 BootLoader 中应答；缺少 `-ConfirmUnprotect` 时退出码 2，不访问设备。
+- 执行前重新核对 BootLoader 身份、型号、UID、容量与保护状态。`protected` 表示 RDPR 读保护，`write_protected` 表示 WRP 写保护；已 `unprotected` 或 `unknown` 时拒绝执行。
+- 该操作是破坏性操作：保护状态下无法备份原固件，解除保护可能擦除整片 Code Flash，不能当作备份手段。
+- 必须使用包含 `WriteConfig` 修复的 wchisp 构建。`0.3.0` release 的 `WriteConfig` 长度字段有误，会打印 `Code Flash unprotected` 但配置寄存器未改变；Skill 会在重新 `info` 时发现仍受保护并判 FAIL。已实测 GitHub `nightly`（2026-11-15）可正确解除 CH32V208WBU6 读保护。
+- 通过 `wchisp config unprotect` 解除，输出保存到 `unprotect\unprotect.log`；随后重新读取 `info` 保存到 `unprotect\after.log`，必须确认同一身份的目标变为 `unprotected`。报告为 `scope=isp-unprotect`、`evidence.isp_unprotect=true`、`full_loop=false`，不执行烧录。
+- 成功后仍需重新 `probe`、核对目标并再次取得明确烧录授权，才能单独运行 `flash` 或 `run`；不要自动续烧。
+
+### 工具检查与修复
+
+- `doctor -Task wchisp` 默认检查下载工具以及 Python 和 pyserial。可用 `-ProfilePath <文件>` 读取工具设置和同目录的 `wch-loop.local.json`。`ready` 模式跳过握手依赖，可用 `-BootMode ready` 显式指定。日志采集依赖按实际通道另查。
+- 获准后 `doctor -Task wchisp -Fix -OfflineDir <目录>` 优先读取 `wchisp.exe`，也可提供 `wchisp-win-x64.zip`。省略离线目录时从 GitHub nightly 下载，内网镜像可用 `-IspZipUrl <HTTPS地址>`。已有工具不覆盖，专项修复只安装 wchisp，其他依赖按诊断单独处理。
+- 仅将与受测 nightly-20261115 的 EXE 哈希一致的文件写入 `WCH_LOOP_DATA` 或 `%LOCALAPPDATA%\wch-closed-loop` 下的 `runtime\wchisp\nightly-20261115`。上游 nightly 会更新，校验不符时停止并改用受测离线包。其他可信版本可显式指定路径，不自动切换版本。
+- CH32V208 常规串口 ISP 需按板卡说明配置 BOOT0 和 BOOT1。已手动进入 ISP 时使用 `ready`。若端口被占用，先关闭 WCHISPStudio 或正在采集的程序。
+
+### 手动切换后的分阶段验收
+
+记下成功 ISP 烧录的 `run_id`，恢复正常启动并确认仍连接原板。随后可运行 `scripts\wch-loop.cmd test -ProjectDir D:\Project -FlashRunId <run_id>`，也适用于 `monitor` 或 `serial`。从同一工程报告目录读取先前的烧录及校验结果，复核当时镜像文件的 SHA-256 和当前配置提供的型号、UID。原文件已变更时无法关联。
+
+`staged_acceptance.flash` 保存原运行标识、UID 和哈希。`assertions_passed` 仅在本次有功能断言且通过时成立。不会重新探测 APP 中的芯片，不能据此证明现场未换板。分阶段执行仍为 `full_loop=false`，不要求使用此参数。
 
 ## OpenOCD
 

@@ -15,6 +15,34 @@ function Get-ProjectGitInfo { return @{available=$false} }
 function Find-Gcc {}
 function Find-Make {}
 function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
+    if ($Arguments[0] -like '*isp_wait.py') {
+        if ($Arguments[1] -ne 'COM171') { throw 'Wrong ISP port' }
+        return @{code=0;text='7017'}
+    }
+    if ($Exe -like '*fake-isp.exe') {
+        if (($Arguments[0..2] -join ' ') -ne '-s -p COM171') { throw 'Unexpected UART arguments' }
+        if ($Arguments[3] -eq 'config' -and $Arguments[4] -eq 'unprotect') {
+            [IO.File]::AppendAllText($env:ISP_CMD_LOG, ($Arguments -join ' ') + [char]10)
+            if ($env:ISP_UNPROTECT_FAIL) { return @{code=1;text='unprotect failed';lines=@('unprotect failed')} }
+            if (!$env:ISP_UNPROTECT_NOEFFECT -and $env:ISP_CLEARED_FILE) { [IO.File]::WriteAllText($env:ISP_CLEARED_FILE, '1') }
+            $ctext = 'Code Flash unprotected' + [char]10 + 'Device reset'
+            return @{code=0;text=$ctext;lines=@($ctext -split [char]10)}
+        }
+        $text="Chip: CH32TEST[0x7017] (Code Flash: 1KiB)" + [char]10 + "Chip UID: $env:TEST_UID"
+        $cleared = ($env:ISP_CLEARED_FILE -and (Test-Path -LiteralPath $env:ISP_CLEARED_FILE))
+        if ($cleared) {
+            $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFF'
+        } elseif ($env:ISP_PROTECTED_MODE -eq 'protected' -or $env:ISP_BLOCK) {
+            $text += [char]10 + 'Code Flash protected: true' + [char]10 + 'WRP: 0xFFFFFFFF'
+        } elseif ($env:ISP_PROTECTED_MODE -eq 'write_protected') {
+            $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFE'
+        } elseif ($env:ISP_PROTECTED_MODE -ne 'unknown') {
+            $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFF'
+        }
+        if ($Arguments[3] -eq 'flash') { [IO.File]::AppendAllText($env:TEST_LOG, ($Arguments -join ' ')) }
+        if ($Arguments[3] -in 'flash','verify' -and !$env:ISP_BAD) { $text += [char]10 + 'Verify OK' }
+        return @{code=0;text=$text;lines=@($text -split [char]10)}
+    }
     if ($Exe -like '*python.exe') { return Invoke-RealExe $Exe $Arguments $TimeoutSec $WorkingDirectory }
     $addr = $null; $write = $false
     if ($Arguments[0] -eq '-d') { $Arguments = $Arguments[2..($Arguments.Count-1)] }
@@ -77,7 +105,10 @@ def run(root):
     lock_prefix = f"Local\\WchLoopTest{os.getpid()}-"
     runtime.write_text(runtime.read_text(encoding="utf-8").replace("Local\\WchLoop-", lock_prefix), encoding="utf-8")
     env = dict(os.environ, WCH_LOOP_DATA=str(root / "runtime"), TEST_UID="ab-cd-12-34",
-               TEST_FLASH=str(root / "mem"), TEST_LOG=str(root / "writes"))
+               TEST_FLASH=str(root / "mem"), TEST_LOG=str(root / "writes"),
+               ISP_CMD_LOG=str(root / "ispcmd"))
+    env.pop("WCHISP_PATH", None)
+    (root / "ispcmd").write_text("")
     env.pop("PSModulePath", None)
     (root / "mem").write_bytes(bytes(1024))
     (root / "board.cfg").touch()
@@ -85,14 +116,17 @@ def run(root):
     profile = {}
     path = root / "wch-loop.profile.json"
 
-    def check(action, code=0, write=False, extra=()):
+    def call(action, extra=()):
         if profile:
             path.write_text(json.dumps(profile))
-        log = root / "writes"
-        log.write_text("")
-        proc = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+        return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                                scripts / "closed_loop.ps1", "-ProjectDir", root, "-Action", action, *extra],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
+
+    def check(action, code=0, write=False, extra=()):
+        log = root / "writes"
+        log.write_text("")
+        proc = call(action, extra)
         output = proc.stdout.decode("utf-8", "replace")
         assert proc.returncode == code and bool(log.stat().st_size) == write, output
         report = json.loads((root / "reports/latest.json").read_text())
@@ -111,6 +145,111 @@ def run(root):
         backup=dict(chunk_bytes=512), tests=[dict(cmd="echo OK",expect_regex="OK"), dict(cmd="echo OK2")])
     assert not check("run", extra=["-SkipFlash", "-SkipSerial", "-SkipStatic"])["full_loop"]
     assert check("run", write=True)["full_loop"]
+    fake = root / "fake-isp.exe"
+    fake.touch()
+    profile["wchisp"] = dict(path=str(fake), port="COM171", boot_mode="power_on")
+    profile["flash"] = dict(tool="wchisp", address=0)
+    profile["chip"]["physical_size"] = 1024
+    isp = check("run", write=True)
+    assert isp["full_loop"] and isp["evidence"]["isp_verify"] and not isp["evidence"]["native_readback"]
+    assert isp["backup"]["source"] == "existing"
+    assert isp["tools"]["wchisp"]["source"] == "profile"
+    linked = ["-FlashRunId", isp["run_id"]]
+    stage = check("test", extra=linked)
+    assert stage["staged_acceptance"]["assertions_passed"] and not stage["full_loop"]
+    profile["chip"]["uid"] = "ff-aa-bb-cc"
+    assert "UID mismatch" in check("test", 1, extra=linked)["fatal_error"]
+    del profile["chip"]["uid"]
+    old_image = (root / "demo.bin").read_bytes()
+    (root / "demo.bin").write_bytes(b"changed")
+    assert "firmware" in check("test", 1, extra=linked)["fatal_error"]
+    (root / "demo.bin").write_bytes(old_image)
+    profile["wchisp"]["sha256"] = "0" * 64
+    assert "SHA256" in check("flash", 1)["fatal_error"]
+    del profile["wchisp"]["sha256"]
+    profile["wchisp"]["boot_mode"] = "manual"
+    assert "jumper" in check("plan")["steps"]["isp_entry"]["detail"]
+    profile["wchisp"]["boot_mode"] = "ready"
+    check("verify")
+    # Explicit UART ISP unprotect: confirmation, identity checks, status transition, separate logs, no flash.
+    cmd_log = root / "ispcmd"
+    cleared = root / "isp-cleared"
+    profile["chip"]["uid"] = "ab-cd-12-34"
+    env["ISP_CLEARED_FILE"] = str(cleared)
+    cmd_log.write_text("")
+    proc = call("isp-unprotect")
+    assert proc.returncode == 2 and b"ConfirmUnprotect" in proc.stdout, proc.stdout
+    assert cmd_log.read_text() == ""
+    proc = call("probe", ["-ConfirmUnprotect"])
+    assert proc.returncode == 2 and b"applies to isp-unprotect only" in proc.stdout, proc.stdout
+    res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert "already unprotected" in res["fatal_error"] and res["steps"]["unprotect"]["status"] == "FAIL"
+    assert cmd_log.read_text() == ""
+    env["ISP_PROTECTED_MODE"] = "unknown"
+    res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert "Cannot confirm protection" in res["fatal_error"] and cmd_log.read_text() == ""
+    env["ISP_PROTECTED_MODE"] = "protected"
+    env["TEST_UID"] = "ab-cd-99-99"
+    res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert "Target mismatch" in res["fatal_error"] and cmd_log.read_text() == ""
+    env["TEST_UID"] = "ab-cd-12-34"
+    del profile["chip"]["uid"]
+    proc = call("isp-unprotect", ["-ConfirmUnprotect"])
+    assert proc.returncode == 2 and b"chip.uid" in proc.stdout, proc.stdout
+    assert cmd_log.read_text() == ""
+    profile["chip"]["uid"] = "ab-cd-12-34"
+    cleared.unlink(missing_ok=True)
+    cmd_log.write_text("")
+    res = check("isp-unprotect", extra=["-ConfirmUnprotect"])
+    assert res["scope"] == "isp-unprotect" and res["verdict"] == "PASS" and not res["full_loop"]
+    assert res["steps"]["probe"]["data"]["protection"] == "protected"
+    assert res["steps"]["unprotect"]["status"] == "PASS"
+    assert res["steps"]["unprotect"]["data"]["before"] == "protected"
+    assert res["steps"]["unprotect"]["data"]["after"] == "unprotected"
+    assert res["evidence"]["isp_unprotect"] is True and res["protection"] == "unprotected"
+    assert res["device_state"] == "unprotect confirmed; no flash performed"
+    assert "config unprotect" in cmd_log.read_text() and "flash" not in cmd_log.read_text()
+    rdir = Path(res["run_dir"])
+    assert (rdir / "unprotect/unprotect.log").exists() and (rdir / "unprotect/after.log").exists()
+    assert "ISP unprotect: True" in (rdir / "summary.md").read_text(encoding="utf-8")
+    assert cleared.exists()
+    cleared.unlink(missing_ok=True)
+    env["ISP_PROTECTED_MODE"] = "write_protected"
+    res = check("isp-unprotect", extra=["-ConfirmUnprotect"])
+    assert res["steps"]["probe"]["data"]["protection"] == "write_protected"
+    assert res["steps"]["unprotect"]["data"]["before"] == "write_protected"
+    cleared.unlink(missing_ok=True)
+    env["ISP_PROTECTED_MODE"] = "protected"
+    env["ISP_UNPROTECT_NOEFFECT"] = "1"
+    res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert "not confirmed" in res["fatal_error"] and "WriteConfig" in res["fatal_error"] and res["steps"]["unprotect"]["status"] == "FAIL"
+    del env["ISP_UNPROTECT_NOEFFECT"]
+    env["ISP_UNPROTECT_FAIL"] = "1"
+    res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert "wchisp unprotect failed" in res["fatal_error"] and res["steps"]["unprotect"]["status"] == "FAIL"
+    del env["ISP_UNPROTECT_FAIL"]
+    for k in ("ISP_PROTECTED_MODE", "ISP_CLEARED_FILE"):
+        env.pop(k, None)
+    profile["chip"].pop("uid", None)
+    cleared.unlink(missing_ok=True)
+    profile["chip"]["probe_match"] = "CH_OTHER"
+    check("flash", 1)
+    profile["chip"]["probe_match"] = "CH32TEST"
+    env["ISP_BLOCK"] = "1"
+    check("flash", 1)
+    del env["ISP_BLOCK"]
+    env["ISP_BAD"] = "1"
+    check("flash", 1, write=True)
+    del env["ISP_BAD"]
+    env["TEST_UID"] = "ab-cd-56-78"
+    assert "backup" in check("flash", 1)["fatal_error"]
+    env["TEST_UID"] = "ab-cd-12-34"
+    profile["flash"]["preserve"] = [dict(address=900, size=4)]
+    check("flash", 1)
+    profile["flash"] = dict(tool="wchisp", address=16)
+    check("plan", 1)
+    del profile["wchisp"], profile["chip"]["physical_size"]
+    profile["flash"] = dict(address=16)
     env["UNKNOWN_SIZE"] = "1"
     profile["chip"]["flash_size_bytes"] = 128
     check("flash",1)

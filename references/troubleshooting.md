@@ -36,6 +36,10 @@
 | `verify` FAIL：`diffBytes>0` | 烧录地址与链接脚本不一致、bin 不是刚构建的、Flash 回读被读保护/加密影响、烧录中断 | 比对 `build\build.log` 产物时间与 `bin_sha256`；核对链接脚本 `FLASH ORIGIN = 0x08000000`；重新烧录再验 |
 | `verify`/备份 dump 报 `Invalid payload length` 或长度不足 | 单次 `wlink dump` 过长或跨块失败 | 减小 `backup.chunk_bytes`（如 16384/8192）；本 Skill 默认 32768 分块已实测可用；看 `flash\backup.log`/`flash\verify.log` 中失败地址 |
 | `wlink dump` 输出带 ANSI 颜色 | 终端彩色输出；脚本已剥离 | 直接看日志即可 |
+| 串口 ISP `probe` / `flash` FAIL：`Target protected` 或 `ISP target changed or protected` | RDPR 读保护（`protected`）或 WRP 写保护（`write_protected`）；Skill 不自动解除保护 | 先确认芯片原固件是否可丢弃。仅在明确授权后单独执行 `isp-unprotect -ProjectDir <工程> -ConfirmUnprotect`，成功后重新 probe 并再次取得烧录授权；不要手工绕过保护检查 |
+| `isp-unprotect` FAIL：`already unprotected` / `Cannot confirm protection` / `Target mismatch` | 目标并未处于受保护状态、状态未知、UID/型号不匹配，或 Profile 缺少 `chip.uid`、`chip.model`/`probe_match`、`wchisp.port`、`flash.tool=wchisp` | 停止操作并核对 `probe.log`、Profile 与接线；缺少 `-ConfirmUnprotect` 时退出码 2 属预期，需用户明确授权后再加该开关 |
+| `isp-unprotect` FAIL：`wchisp unprotect failed` 或 `Unprotect not confirmed` | `wchisp config unprotect` 退出非 0、解除后身份变化或重新读取仍非 `unprotected`；常见于 `wchisp 0.3.0` release 的 `WriteConfig` 长度缺陷（日志打印 `Code Flash unprotected` 但实际仍为 `protected`） | 查看 `unprotect\unprotect.log`、`unprotect\after.log` 和 `device_state`；改用包含 `WriteConfig` 修复的 wchisp 构建（已实测 `nightly` 2026-11-15）；仍不得直接继续烧录，先重新 probe 确认 `unprotected` 并重新取得烧录授权 |
+| 解除保护后想继续烧录 | `isp-unprotect` 只解除保护并记录报告，不自动续烧 | 重新运行 `probe` 核对 UID/型号/保护状态，记录新的 `unprotected` 证据；再次取得明确授权后才单独执行 `flash` 或 `run` |
 
 ## 备份门槛
 

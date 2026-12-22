@@ -1,7 +1,10 @@
 # Internal stage, dot-sourced in closed_loop.ps1 run scope.
 if ($doVerify -and !$preview) {
     $stage = 'verify'
-    if ($profile.verify.custom_cmd) {
+    if ($isIsp) {
+        if (!$doFlash) { Invoke-IspImage 'verify' }
+        Set-Step 'verify' 'PASS' 'ISP protocol verification, no Flash dump' $false @{isp_verify=$true;sha256=$plan[0].sha256}
+    } elseif ($profile.verify.custom_cmd) {
         $env:WCH_LOOP_BIN = $plan[0].file
         $vr = Invoke-CmdLine $profile.verify.custom_cmd $projectDirFull @($gccDir,$makeDir)
         Write-Utf8Lines (Join-Path $runDir 'flash\verify.log') $vr.lines

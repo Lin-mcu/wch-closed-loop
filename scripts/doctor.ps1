@@ -14,8 +14,11 @@ Exit codes: 0 = no host hard requirement missing; 1 = host hard requirement miss
 After -Fix the check list is rebuilt; the JSON report contains "fixes" with every action that was attempted.
 #>
 param(
-    [ValidateSet('all','build','check','serial','wlink','openocd','base')]
+    [ValidateSet('all','build','check','serial','wlink','openocd','wchisp','base')]
     [string]$Task = 'all',
+    [string]$ProfilePath,
+    [ValidateSet('power_on','manual','ready')][string]$BootMode,
+    [string]$IspZipUrl,
     [switch]$Fix,
     [switch]$Hardware,
     [string]$OfflineDir = '',
@@ -26,6 +29,17 @@ param(
 
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
 Initialize-Utf8Console
+. (Join-Path $PSScriptRoot 'lib\isp_tool.ps1')
+$ispSettings=$null
+if ($Task -eq 'wchisp' -and $ProfilePath) {
+    if (!(Test-Path -LiteralPath $ProfilePath -PathType Leaf)) { throw "Missing profile: $ProfilePath" }
+    $profile=Read-JsonFile $ProfilePath
+    $projectDirFull=Split-Path -Parent (Resolve-Path -LiteralPath $ProfilePath).Path
+    . (Join-Path $PSScriptRoot 'lib\runtime.ps1')
+    Import-LocalSettings
+    $ispSettings=$profile.wchisp
+    if (!$BootMode) { $BootMode=$ispSettings.boot_mode }
+}
 
 $dataRoot = Get-DataRoot
 $script:OfflineDir = $OfflineDir
@@ -163,6 +177,7 @@ function Get-EnvChecks([bool]$DoHardware) {
     $required = @('SKILL.md', 'AGENTS.md', 'VERSION', 'scripts\closed_loop.ps1', 'scripts\doctor.ps1', 'scripts\serial_acceptance.py', 'scripts\wch-loop.ps1', 'scripts\wch-loop.cmd', 'scripts\lib\runtime.ps1','scripts\network_capture.py','scripts\serial_capture.py', 'scripts\image_segments.py',
         'scripts\lib\build.ps1', 'scripts\lib\static.ps1', 'scripts\lib\backup.ps1', 'scripts\lib\verify.ps1', 'scripts\lib\serial.ps1', 'scripts\lib\report.ps1',
         'scripts\lib\project.ps1', 'scripts\lib\programmer.ps1')
+    if ($Task -eq 'wchisp') { $required += @('scripts\lib\isp.ps1','scripts\lib\isp_tool.ps1','scripts\isp_wait.py') }
     $missing = @()
     foreach ($rel in $required) { if (-not (Test-Path -LiteralPath (Join-Path $skillRoot $rel))) { $missing += $rel } }
     if ($missing.Count -eq 0) {
@@ -182,6 +197,15 @@ function Get-EnvChecks([bool]$DoHardware) {
     if ($writable) { [void]$list.Add((New-Check 'data_root' 'host' 'runtime data directory' 'hard' 'OK' $dataRoot '')) }
     else { [void]$list.Add((New-Check 'data_root' 'host' 'runtime data directory' 'hard' 'MISSING' ("not writable: " + $dataRoot) 'Set WCH_LOOP_DATA to a writable directory.')) }
 
+    if ($Task -eq 'wchisp') {
+        try {
+            $tool=Find-IspTool $ispSettings
+            if (!$tool) { throw 'Missing wchisp.exe' }
+            $detail="$($tool.version) via $($tool.source) @ $($tool.path) SHA256=$($tool.sha256)"
+            $state=if ($tool.tested_build) { 'OK' } else { 'WARN' }
+            [void]$list.Add((New-Check 'wchisp' 'host' 'UART ISP' 'hard' $state $detail 'External build: verify WriteConfig support before unprotect.'))
+        } catch { [void]$list.Add((New-Check 'wchisp' 'host' 'UART ISP' 'hard' 'MISSING' $_.Exception.Message 'Review overrides or use doctor -Task wchisp -Fix -OfflineDir <dir>')) }
+    }
     if ($Task -eq 'openocd') {
         $tool = Find-OpenOcd
         if ($tool) { [void]$list.Add((New-Check 'openocd' 'host' 'OpenOCD' 'hard' 'OK' ($tool.version + ' @ ' + $tool.path) '')) }
@@ -206,7 +230,7 @@ function Get-EnvChecks([bool]$DoHardware) {
         }
 
     }
-    if ($Task -in 'all','serial') {
+    if ($Task -in 'all','serial' -or ($Task -eq 'wchisp' -and $BootMode -ne 'ready')) {
         # --- python / pyserial
         $python = Find-Python
         if ($python) {
@@ -324,10 +348,17 @@ function Get-EnvChecks([bool]$DoHardware) {
 }
 
 # ------------------------------------------------------------------ main
-if ($Task -ne 'all' -and $Fix) { throw 'Use full doctor for -Fix (installs the complete tool set)' }
+if ($Task -notin 'all','wchisp' -and $Fix) { throw 'Use full doctor for -Fix (installs the complete tool set)' }
 if ($Hardware -and $Task -notin 'all','wlink') { throw '-Hardware is for wlink only' }
 $fixRun = $false
-if ($Fix) {
+if ($Fix -and $Task -eq 'wchisp') {
+    if (!(Find-IspTool $ispSettings)) {
+        if ($ispSettings.sha256 -and $ispSettings.sha256 -ne $script:IspHash) { throw 'Profile requires another build. Set wchisp.path.' }
+        Install-IspTool $OfflineDir $IspZipUrl
+        Add-FixLog "Installed verified $script:IspBuild in user runtime"
+    }
+    $fixRun=$true
+} elseif ($Fix) {
     $before = Get-EnvChecks $false
     $needFix = $false
     foreach ($c in $before) {

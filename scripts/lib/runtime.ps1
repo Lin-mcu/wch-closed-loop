@@ -3,7 +3,7 @@ function Import-LocalSettings {
     $file = Join-Path $projectDirFull 'wch-loop.local.json'
     if (!(Test-Path -LiteralPath $file)) { return }
     $localSettings = Read-JsonFile $file
-    $allowed = @{serial=@('port');wlink=@('device');openocd=@('path');monitor=@('host','port','bind')}
+    $allowed = @{serial=@('port');wlink=@('device');openocd=@('path');wchisp=@('port','path');monitor=@('host','port','bind')}
     foreach ($section in $localSettings.PSObject.Properties) {
         $key = $section.Name
         if (!$allowed.ContainsKey($key)) { throw "Unsupported local section $key" }

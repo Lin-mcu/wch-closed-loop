@@ -35,7 +35,11 @@ if ($doBackup -and $backupMode -eq 'off') {
                 if ($null -eq $e) { continue }
                 $ebase = 0
                 try { $ebase = Convert-HexOrIntToInt64 $e.base } catch { continue }
-                if (!$validUid -or $backupMode -eq 'always' -or $e.uid -ne $uidRaw -or $e.chip -ne $model -or !$e.base) { continue }
+                $savedModel = $e.chip
+                if ($isIsp -and $e.backend -eq 'wlink') {
+                    $savedModel = $savedModel -replace '\s+\(ChipID:\s*0x[0-9a-f]+\)$',''
+                }
+                if (!$validUid -or $backupMode -eq 'always' -or $e.uid -ne $uidRaw -or $savedModel -ne $model -or !$e.base) { continue }
                 if ($ebase -ne $flashBase) { continue }
                 if ([int64]$e.size -ne $backupSize) { continue }
                 $fp = Join-Path $uidDir "$($e.file)"
@@ -47,10 +51,11 @@ if ($doBackup -and $backupMode -eq 'off') {
     }
     if ($existing) {
         $fp = Join-Path $uidDir "$($existing.file)"
-        $restoreCmd = if ($backend -eq 'openocd' -or !$profile.chip.wlink_chip -or $deviceArgs.Count -or $partialBackup) { 'Restore manually after checking board identity and range' } else { "& '$($wlink.path)' flash -e -a $flashBaseHex --chip $($profile.chip.wlink_chip) '$fp'" }
+        $restoreCmd = if ($backend -ne 'wlink' -or !$profile.chip.wlink_chip -or $deviceArgs.Count -or $partialBackup) { 'Restore manually after checking board identity and range' } else { "& '$($wlink.path)' flash -e -a $flashBaseHex --chip $($profile.chip.wlink_chip) '$fp'" }
         $backupInfo = @{ source = 'existing'; file = $fp; size = $backupSize; sha256 = "$($existing.sha256)"; uid = $uidRaw; manifest = $manifestPath; restore_cmd = $restoreCmd; base = $flashBaseHex }
         Set-Step 'backup' 'PASS' ("existing backup verified: " + $fp + " (UID " + $uidRaw + ", " + $backupSize + " B, sha256 ok)") $false $backupInfo
     } else {
+        if ($isIsp) { throw 'No verified full backup for this UID, chip and range. Back up with a readback-capable probe first.' }
         if ($backupMode -eq 'manual') { throw 'Manual backup required. Run backup first.' }
         $fileName = $stamp + '_' + $runId + '_' + $backupSize + '_' + $flashBaseHex + '.bin'
         $finalPath = Join-Path $uidDir $fileName
