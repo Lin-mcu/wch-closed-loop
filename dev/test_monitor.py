@@ -26,6 +26,14 @@ class IspWaitTest(unittest.TestCase):
             self.assertEqual(frame[:5], b"\x57\xab\xa1\x12\x00")
             self.assertEqual(sum(frame[2:-1]) & 255, frame[-1])
 
+    def test_application_output(self):
+        wait = runpy.run_path(str(CLI.with_name("isp_wait.py")))["wait_isp"]
+        chunks = iter([b"[DA", b"TA] 123"])
+        uart = type("Text", (), {"write": lambda self, data: None,
+                                 "read": lambda self, n: next(chunks)})()
+        with self.assertRaisesRegex(TimeoutError, "Possible APP output"):
+            wait(uart, 3, iter(range(4)).__next__)
+
     def test_timeout(self):
         wait = runpy.run_path(str(CLI.with_name("isp_wait.py")))["wait_isp"]
         uart = type("Silent", (), {"write": lambda self, data: None,

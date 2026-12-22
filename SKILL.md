@@ -30,7 +30,8 @@ $project = 'D:\Project'
 
 ## 写入前
 
-- 先确认授权。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。按[首板接入](references/hardware-onboarding.md)核对目标、地址、擦除粒度和保护区。身份不明、型号不符、越界或保护冲突时禁止写入，不自动解除读保护；解除保护只能使用单独的显式操作。
+- 先确认授权。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。按[首板接入](references/hardware-onboarding.md)核对目标、地址、擦除粒度和保护区。身份不明、型号不符、越界或保护冲突时禁止写入，检测到保护时停止写入，不自动解锁。
+- 解除保护可能擦除固件，仅在明确授权后按[独立操作说明](references/profiles.md#解除代码保护显式操作)执行并复核状态。后续烧录须重新探测并另获授权。
 - 默认 `first` 在首次和换板时完成整片备份。失败即停止，禁止切换模式绕过。备份仅留本地。恢复前核对备份来源并取得明确授权，`restore -Full` 会覆盖保护区。
 
 ## 串口 ISP
@@ -40,10 +41,6 @@ $project = 'D:\Project'
 使用 `flash.tool=wchisp` 时，在调用设备前先告诉用户如何进入 ISP。仅在资料确认并已启用免按键时使用 `power_on`，提示等待后给目标板重新上电。若不支持或情况不明，先说明是否需要设置 BOOT 跳线、按 ISP 键或由固件进入，按板卡手册操作。已进入 ISP 可用 `ready`。不能把免按键理解为免上电，也不要自动改启动配置。
 
 先用 `plan` 检查单镜像及起始地址。wchisp 无法制作整片备份，首次和换板需用支持回读的工具完成。报告中的 `isp_verify` 表示协议校验，APP 运行需另有断言。
-
-## 解除代码保护
-
-仅当 `flash.tool=wchisp`、目标已在 BootLoader，且 Profile 明确填写 `chip.model`（或 `probe_match`）和 `chip.uid` 时，才可在用户明确授权后单独执行 `.\scripts\wch-loop.cmd isp-unprotect -ProjectDir $project -ConfirmUnprotect`。该操作可能擦除 Code Flash，保护状态下无法备份原固件；`probe`、`flash`、`run` 不会自动解除保护。报告单独记录解除前后保护状态及 `unprotect\unprotect.log`、`unprotect\after.log`，本操作不烧录。完成后必须重新 `probe` 并再次取得明确烧录授权，才能单独运行 `flash` 或 `run`。需使用包含 `WriteConfig` 修复的 wchisp 构建；`0.3.0` release 会打印成功但实际未解除。
 
 ## 选择验收方式
 

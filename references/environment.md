@@ -1,6 +1,6 @@
 # 环境与工具链（references/environment.md）
 
-1.1 起支持 `doctor.ps1 -Task base|build|check|wlink|openocd|serial`。下文完整自检的依赖按任务选用。OpenOCD 通过 OPENOCD_PATH、PATH 或 MounRiver 安装目录发现。install 默认只检测，明确指定 -Fix 才安装。
+1.1 起支持 `doctor.ps1 -Task base|build|check|wlink|openocd|serial`，1.4.1 起增加 `wchisp`。下文完整自检的依赖按任务选用。OpenOCD 通过 OPENOCD_PATH、PATH 或 MounRiver 安装目录发现。install 默认只检测，明确指定 -Fix 才安装。
 
 
 `scripts\doctor.ps1` 负责检测；本文件说明检测顺序、环境变量、手工/离线安装方式。
@@ -16,11 +16,12 @@
 | GNU make | host 硬性 | `MAKE_PATH` → PATH `make.exe`/`mingw32-make.exe` → `runtime\make\**\make.exe` → `C:\Program Files (x86)\GnuWin32\bin\make.exe`、`C:\Program Files\GnuWin32\bin\make.exe`、WinGet Links → MRS `...\Build_Tools\Make\bin` | `MAKE_PATH`（exe 或目录） |
 | cppcheck | host **可选**（缺失→对应步骤 degraded，结论 PARTIAL） | `CPPCHECK_PATH` → PATH → `C:\Program Files\Cppcheck\cppcheck.exe`、`C:\Program Files (x86)\Cppcheck\cppcheck.exe`、`%LOCALAPPDATA%\Programs\Cppcheck\cppcheck.exe`、WinGet Links → `runtime\cppcheck\**\cppcheck.exe` | `CPPCHECK_PATH`（exe 或目录） |
 | wlink | host 硬性 | `WLINK_PATH` → Skill 自带 `third_party\wlink\wlink.exe`（校验 `third_party\wlink\SHA256`，不匹配给 WARN）→ PATH | `WLINK_PATH`（exe 或目录） |
+| wchisp（仅 ISP） | host 专项 | `wchisp.path` → `WCHISP_PATH` → 用户 runtime `runtime\wchisp\nightly-20261115\wchisp.exe` → `third_party\wchisp\wchisp.exe` → PATH；对 runtime/bundled 强制校验受测 SHA-256 | `wchisp.path`、`WCHISP_PATH`；可选 `wchisp.sha256` 锁定外部构建 |
 | WCH-Link 探针 | target | `wlink list`（只读，不 attach；要求出现 `WCH-Link`，RV 模式） | — |
 | 串口 | target | `pyserial list_ports`（打印 COM 号、描述、VID:PID；CH340 为 `1A86:7523`） | — |
 | 芯片/UID | target（仅 `-Hardware`） | `wlink status` 解析 `Attached chip:`、`Chip ESIG: FlashSize(NKB) UID(...)`、`Flash protected:`；**无论成功失败最后都执行 `wlink reset quit`** | — |
 
-运行数据目录：`WCH_LOOP_DATA`（默认 `%LOCALAPPDATA%\wch-closed-loop`），包含 `skill\`（安装目录，若不是 clone 就地使用）、`runtime\`、`backups\`、`install_log\`、`reports\env_report.json`、`offline\`（可放离线 GCC 压缩包）。
+运行数据目录：`WCH_LOOP_DATA`（默认 `%LOCALAPPDATA%\wch-closed-loop`），包含 `skill\`（安装目录，若不是 clone 就地使用）、`runtime\`（含 `toolchain\`、`wchisp\nightly-20261115\` 等）、`backups\`、`install_log\`、`reports\env_report.json`、`offline\`（可放离线 GCC/wchisp 压缩包）。
 
 ## doctor 退出码与模式
 
@@ -32,6 +33,7 @@
   - `winget install -e --id Cppcheck.Cppcheck`
   - `winget install -e --id GnuWin32.Make`
   - 解压独立 WCH GCC 压缩包（`.7z`/`.zip`，需 7z.exe 或 Windows 自带 tar.exe）：查找顺序 `-OfflineDir` → 环境变量 `WCH_GCC_ARCHIVE` → `<数据目录>\offline\` → 本机已有的 MRS `Toolchain\RISC-V Embedded GCC*.7z`。解压到 `<数据目录>\runtime\toolchain\gcc_<时间>\`。
+  - `doctor -Task wchisp -Fix` 仅安装/修复 wchisp：优先读取 `-OfflineDir` 中的 `wchisp.exe` 或 `wchisp-win-x64.zip`；省略离线目录时从 GitHub nightly 下载（内网镜像可用 `-IspZipUrl <HTTPS地址>`）。只接受 SHA-256 与受测 `nightly-20261115` 一致的文件，写入 `<数据目录>\runtime\wchisp\nightly-20261115\wchisp.exe`；已有合法工具不覆盖，损坏的 runtime 副本在替换包通过哈希校验后修复。该专项修复不安装 Python/pyserial 等其他依赖，按诊断另行处理。
   - 所有修复动作写入 `<数据目录>\install_log\install_<时间>.log`。
 - **不会自动联网下载 GCC**：GCC 工具链体积较大，请把 WCH 官方/内部镜像的 `RISC-V Embedded GCC15.7z` 放到离线目录，或设置 `WCH_GCC_DIR` 指向已装好的工具链；也可以把该压缩包放在仓库之外的内部共享盘统一分发。
 - 自动安装 Python/cppcheck/make 依赖 `winget`（Windows 10/11 自带 App Installer）；无外网时可提前手工装好，或准备安装包人工安装。
@@ -59,11 +61,15 @@ python -m pip install pyserial
 
 > GCC 工具链遵循其自身开源许可（GCC 为 GPL 等）；本 Skill 不随包分发 GCC。优先使用 WCH 官方下载或公司内部镜像，并用 `SHA256SUMS` 固定版本。
 
+### wchisp（可选串口 ISP 工具，外部 GPL-2.0 软件）
+
+wchisp 是第三方开源工具（GPL-2.0，<https://github.com/ch32-rs/wchisp>），不随 Skill 包分发。使用串口 ISP 或 `isp-unprotect` 前，可用 `doctor -Task wchisp` 检查；已手动进入 ISP 时加 `-BootMode ready` 可跳过 Python/pyserial 等待依赖检查。获准后执行 `doctor -Task wchisp -Fix -OfflineDir D:\Tools`（推荐离线提供受测 `nightly-20261115` 的 `wchisp.exe` 或 `wchisp-win-x64.zip`），或省略 `-OfflineDir` 由 GitHub nightly 下载；只写入与固定 SHA-256 `4a38fbb0c8f535e0c0aece610dca18e6fcece3891f6d5ac58c8132e025a28d21` 一致的 EXE。上游 nightly 会更新；哈希不符会停止并提示改用受测离线包。运行 `wchisp` 的 `tools` 字段与报告会记录来源、版本/SHA-256 及是否命中受测构建；外部版本可显式设置 `wchisp.path` 并用 `wchisp.sha256` 锁定。`isp-unprotect` 默认要求受测构建，若确已核对其他版本包含 `WriteConfig` 修复，才可设置 `wchisp.allow_untested=true`。`wchisp 0.3.0` release 的 `WriteConfig` 长度缺陷会导致解除保护无效，不应使用。
+
 ### WCH-Link 驱动
 
 `wlink.exe` 只是命令行工具，WCH-LinkE/WCH-Link 的 USB 驱动需单独安装（WCH 官网，或 MRS 安装目录 `...\others\LinkDrv\WCHLink`）。装好后 `wlink list` 能看到 `WCH-Link#0 ... (RV mode)`。本 Skill 包不包含 WCH 驱动。
 
-## 已验证的工具版本（2026-12-21）
+## 已验证的工具版本（2026-12-22）
 
 | 工具 | 版本/来源 |
 |---|---|
@@ -72,6 +78,7 @@ python -m pip install pyserial
 | cppcheck | 2.23.0（winget `Cppcheck.Cppcheck`） |
 | Python / pyserial | Python 3.13 / pyserial 3.5 |
 | wlink | 0.1.3（ch32-rs/wlink，随包，sha256 见 `third_party\wlink\SHA256`） |
+| wchisp | nightly 构建（2026-11-15，ch32-rs/wchisp，GPL-2.0，不随包分发；EXE SHA-256 见上；`0.3.0` release 有 `WriteConfig` 缺陷） |
 | WCH-LinkE | 固件 v3.2 (v38)，`WCH-LinkE-CH32V305` |
 
 ## wlink 说明

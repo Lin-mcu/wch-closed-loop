@@ -122,7 +122,7 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 
 例如部分 CH582/583/584/585 支持上电免按键，可能仅约 40 ms 检测窗口，详见[蓝牙系列接线与启动说明](https://www.cnblogs.com/debugdabiaoge/p/18814305)。确认芯片配置，不能凭型号或空片首次成功推断。无 BOOT 引脚的型号按手册选择软件入口。脚本不会切换供电、配置选项字节或自动解锁。
 
-使用可信的 [wchisp CLI](https://github.com/ch32-rs/wchisp)，依次查找 `wchisp.path`、`WCHISP_PATH`、用户 runtime 的受测构建、随包工具（如有）和 PATH。显式路径无效时先修正路径。运行报告的 `tools.wchisp` 记录来源、版本、SHA-256 和是否命中受测构建。外部版本缺少版本信息时显示 unknown，可用 `wchisp.sha256` 自行锁定。以下是合并到已有工程 Profile 的片段，COM6 仅为示例。
+使用可信的 [wchisp CLI](https://github.com/ch32-rs/wchisp)（第三方 GPL-2.0 工具，不随 Skill 分发），依次查找 `wchisp.path`、`WCHISP_PATH`、用户 runtime 的受测构建、随包工具（如有）和 PATH。显式路径无效时先修正路径。运行报告的 `tools.wchisp` 记录来源、版本、SHA-256 和是否命中受测构建。外部版本缺少版本信息时显示 unknown，可用 `wchisp.sha256` 自行锁定。外部未命中受测构建时普通 `probe`/`flash` 允许但告警；`isp-unprotect` 默认要求受测构建，确需其他已核对 `WriteConfig` 修复的构建时必须显式设置 `wchisp.allow_untested=true`。以下是合并到已有工程 Profile 的片段，COM6 仅为示例。
 
 ```json
 {
@@ -134,7 +134,7 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 1. 用 `plan` 离线确认 `build.bin`、`chip.model` 或 `chip.probe_match`、`chip.flash_base` 及容量。基址必须为物理 Code Flash 起点。仅允许从该处开始的单段镜像，wchisp 从相对偏移 0 写入。擦除可能涉及整个程序区，不能用于需保留 Boot、参数区或偏移 APP 的工程。
 2. 获准后用 `probe` 查型号、UID、容量和 `flash/probe.log` 中的 BTVER。`manual` 和 `power_on` 使用 115200 波特率，校验识别应答后释放串口，再由 wchisp 重新打开并核对芯片 ID。若重开串口触发复位，需检查控制线。超时先检查供电、串口反向供电、启动配置与 TX/RX 引脚。
 3. 首次和换板先经支持回读的探针完成整片备份。`first` 按 UID、型号、基址、大小和 SHA-256 复核已有备份。各工具标识格式可能不同，无法匹配时停止写入。wchisp 无整片导出，无法执行 `backup`、`restore` 或 `always` 备份。
-4. 获准后用 `flash` 写入并校验，或用 `run` 串联构建和功能断言。单独 `verify` 需要目标处于 ISP。省略 `verify.mode` 或使用 `isp`。成功依据为工具退出码和 `Verify OK`，报告记录 `evidence.isp_verify=true`、`native_readback=false`。默认由 wchisp 请求复位，`reset.mode=none` 保持 ISP。同一 COM 口可继续用于 monitor，但重新打开可能错过启动首行。可用周期日志或业务请求确认 APP。
+4. 获准后用 `flash` 写入并校验，或用 `run` 串联构建和功能断言。单独 `verify` 需要目标处于 ISP。省略 `verify.mode` 或使用 `isp`。成功依据为工具退出码和 `Verify OK`，报告记录 `evidence.isp_verify=true`、`native_readback=false`。默认由 wchisp 请求复位，`reset.mode=none` 保持 ISP。同一 COM 口可继续用于 monitor，但重新打开可能错过启动首行。可用周期日志或业务请求确认 APP。wchisp 后端下 `monitor`/`serial` 固定按 `reset.mode=none` 采集，不执行 `reset.custom_cmd`；需要复位或切换 BOOT 时使用外部操作，脚本仅在日志记录 INFO。
 
 ### 解除代码保护（显式操作）
 
@@ -147,15 +147,15 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 - 仅适用于 `flash.tool=wchisp`。Profile 必须填写 `wchisp.port`、`chip.model` 或 `chip.probe_match`，以及 `chip.uid`；目标必须能在 BootLoader 中应答；缺少 `-ConfirmUnprotect` 时退出码 2，不访问设备。
 - 执行前重新核对 BootLoader 身份、型号、UID、容量与保护状态。`protected` 表示 RDPR 读保护，`write_protected` 表示 WRP 写保护；已 `unprotected` 或 `unknown` 时拒绝执行。
 - 该操作是破坏性操作：保护状态下无法备份原固件，解除保护可能擦除整片 Code Flash，不能当作备份手段。
-- 必须使用包含 `WriteConfig` 修复的 wchisp 构建。`0.3.0` release 的 `WriteConfig` 长度字段有误，会打印 `Code Flash unprotected` 但配置寄存器未改变；Skill 会在重新 `info` 时发现仍受保护并判 FAIL。已实测 GitHub `nightly`（2026-11-15）可正确解除 CH32V208WBU6 读保护。
+- 必须使用包含 `WriteConfig` 修复的 wchisp 构建。`0.3.0` release 的 `WriteConfig` 长度字段有误，会打印 `Code Flash unprotected` 但配置寄存器未改变；Skill 会在重新 `info` 时发现仍受保护并判 FAIL。已实测 GitHub `nightly`（2026-11-15）可正确解除 CH32V208WBU6 读保护。默认仅接受该受测构建；外部构建需在确认修复后显式设置 `wchisp.allow_untested=true`，否则在执行前拒绝。
 - 通过 `wchisp config unprotect` 解除，输出保存到 `unprotect\unprotect.log`；随后重新读取 `info` 保存到 `unprotect\after.log`，必须确认同一身份的目标变为 `unprotected`。报告为 `scope=isp-unprotect`、`evidence.isp_unprotect=true`、`full_loop=false`，不执行烧录。
 - 成功后仍需重新 `probe`、核对目标并再次取得明确烧录授权，才能单独运行 `flash` 或 `run`；不要自动续烧。
 
 ### 工具检查与修复
 
 - `doctor -Task wchisp` 默认检查下载工具以及 Python 和 pyserial。可用 `-ProfilePath <文件>` 读取工具设置和同目录的 `wch-loop.local.json`。`ready` 模式跳过握手依赖，可用 `-BootMode ready` 显式指定。日志采集依赖按实际通道另查。
-- 获准后 `doctor -Task wchisp -Fix -OfflineDir <目录>` 优先读取 `wchisp.exe`，也可提供 `wchisp-win-x64.zip`。省略离线目录时从 GitHub nightly 下载，内网镜像可用 `-IspZipUrl <HTTPS地址>`。已有工具不覆盖，专项修复只安装 wchisp，其他依赖按诊断单独处理。
-- 仅将与受测 nightly-20261115 的 EXE 哈希一致的文件写入 `WCH_LOOP_DATA` 或 `%LOCALAPPDATA%\wch-closed-loop` 下的 `runtime\wchisp\nightly-20261115`。上游 nightly 会更新，校验不符时停止并改用受测离线包。其他可信版本可显式指定路径，不自动切换版本。
+- 获准后 `doctor -Task wchisp -Fix -OfflineDir <目录>` 优先读取 `wchisp.exe`，也可提供 `wchisp-win-x64.zip`。省略离线目录时从 GitHub nightly 下载，内网镜像可用 `-IspZipUrl <HTTPS地址>`。已有合法工具不覆盖；损坏的 runtime 副本只有在替换包通过 SHA-256 校验后才会被修复。专项修复只安装 wchisp，其他依赖按诊断单独处理。
+- 仅将与受测 nightly-20261115 的 EXE 哈希一致的文件写入 `WCH_LOOP_DATA` 或 `%LOCALAPPDATA%\wch-closed-loop` 下的 `runtime\wchisp\nightly-20261115`。上游 nightly 会更新，校验不符时停止并改用受测离线包。其他可信版本可显式指定路径，不自动切换版本；不满足受测构建时 `doctor` 给 WARN，`isp-unprotect` 默认拒绝。
 - CH32V208 常规串口 ISP 需按板卡说明配置 BOOT0 和 BOOT1。已手动进入 ISP 时使用 `ready`。若端口被占用，先关闭 WCHISPStudio 或正在采集的程序。
 
 ### 手动切换后的分阶段验收

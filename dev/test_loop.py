@@ -21,6 +21,7 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
     }
     if ($Exe -like '*fake-isp.exe') {
         if (($Arguments[0..2] -join ' ') -ne '-s -p COM171') { throw 'Unexpected UART arguments' }
+        if ($env:ISP_BUSY) { return @{code=1;text=$env:ISP_BUSY;lines=@($env:ISP_BUSY)} }
         if ($Arguments[3] -eq 'config' -and $Arguments[4] -eq 'unprotect') {
             [IO.File]::AppendAllText($env:ISP_CMD_LOG, ($Arguments -join ' ') + [char]10)
             if ($env:ISP_UNPROTECT_FAIL) { return @{code=1;text='unprotect failed';lines=@('unprotect failed')} }
@@ -157,6 +158,17 @@ def run(root):
     linked = ["-FlashRunId", isp["run_id"]]
     stage = check("test", extra=linked)
     assert stage["staged_acceptance"]["assertions_passed"] and not stage["full_loop"]
+    missing = check("test", 1, extra=["-FlashRunId", "20260101_000000_abcdef"])
+    assert "Expected successful verified ISP flash report" in missing["fatal_error"]
+    profile["chip"]["model"] = "CH_OTHER"
+    mismatch = check("test", 1, extra=linked)
+    assert "Linked flash model mismatch" in mismatch["fatal_error"]
+    del profile["chip"]["model"]
+    saved_tests = profile["tests"]
+    profile["tests"] = [dict(cmd="echo NO", expect_regex="YES")]
+    failed_assert = check("test", 1, extra=linked)
+    assert failed_assert["staged_acceptance"] and not failed_assert["staged_acceptance"]["assertions_passed"]
+    profile["tests"] = saved_tests
     profile["chip"]["uid"] = "ff-aa-bb-cc"
     assert "UID mismatch" in check("test", 1, extra=linked)["fatal_error"]
     del profile["chip"]["uid"]
@@ -171,6 +183,16 @@ def run(root):
     assert "jumper" in check("plan")["steps"]["isp_entry"]["detail"]
     profile["wchisp"]["boot_mode"] = "ready"
     check("verify")
+    env["ISP_BUSY"] = "Error: \u62d2\u7edd\u8bbf\u95ee\u3002"
+    busy = check("probe", 1)
+    assert "Cannot open COM171" in busy["fatal_error"] and busy["steps"]["probe"]["status"] == "FAIL"
+    env["ISP_BUSY"] = "Response has invalid serial header [5b, 44]"
+    msg = check("flash", 1)["fatal_error"]
+    assert "Possible APP output '[D'" in msg and "BOOT" in msg and "[5b, 44]" in msg
+    env["ISP_BUSY"] = "Response has invalid serial header [00, ff]"
+    msg = check("probe", 1)["fatal_error"]
+    assert "Unexpected UART data" in msg and "APP output" not in msg
+    del env["ISP_BUSY"]
     # Explicit UART ISP unprotect: confirmation, identity checks, status transition, separate logs, no flash.
     cmd_log = root / "ispcmd"
     cleared = root / "isp-cleared"
@@ -182,6 +204,10 @@ def run(root):
     assert cmd_log.read_text() == ""
     proc = call("probe", ["-ConfirmUnprotect"])
     assert proc.returncode == 2 and b"applies to isp-unprotect only" in proc.stdout, proc.stdout
+    res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert "tested wchisp build" in res["fatal_error"] and res["steps"]["isp_tool"]["status"] == "FAIL"
+    assert cmd_log.read_text() == ""
+    profile["wchisp"]["allow_untested"] = True
     res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
     assert "already unprotected" in res["fatal_error"] and res["steps"]["unprotect"]["status"] == "FAIL"
     assert cmd_log.read_text() == ""
@@ -230,6 +256,7 @@ def run(root):
     del env["ISP_UNPROTECT_FAIL"]
     for k in ("ISP_PROTECTED_MODE", "ISP_CLEARED_FILE"):
         env.pop(k, None)
+    profile["wchisp"].pop("allow_untested", None)
     profile["chip"].pop("uid", None)
     cleared.unlink(missing_ok=True)
     profile["chip"]["probe_match"] = "CH_OTHER"

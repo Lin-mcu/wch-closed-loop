@@ -53,6 +53,24 @@ def run(root):
     assert target.stat().st_mtime_ns == stamp
     target.write_bytes(b"modified")
     assert b"SHA256 mismatch" in check(ok=False)
+    binary.write_bytes(b"bad replacement")
+    assert b"SHA256 mismatch" in check(*fix, ok=False)
+    assert target.read_bytes() == b"modified"
+    binary.unlink()
+    # On Windows this handle permits reads but denies replacement.
+    with target.open("rb"):
+        check(*fix, ok=False)
+        assert target.read_bytes() == b"modified"
+    # Corrupt the installed copy just before the post-install check in the sandbox.
+    original = lib.read_text()
+    guard = "if ((Get-Sha256 $dest)"
+    lib.write_text(original.replace(guard, "[IO.File]::WriteAllText($dest,'corrupt'); " + guard))
+    assert b"Installed wchisp SHA256 mismatch" in check(*fix, ok=False)
+    assert target.read_bytes() == b"modified"
+    lib.write_text(original)
+    repair = check(*fix)
+    assert b"runtime wchisp hash mismatch" in repair and b"Installed verified" in repair
+    assert target.read_bytes() == payload
     binary.write_bytes(payload)
     env["WCHISP_PATH"] = str(binary)
     assert b"via WCHISP_PATH" in check()

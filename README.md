@@ -1,6 +1,6 @@
 # wch-closed-loop
 
-V1.4.1 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
+V1.4.2 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
 
 ## 快速开始
 
@@ -23,7 +23,7 @@ V1.4.1 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执�
 
 ## 解除代码保护
 
-默认写入流程不会自动解除代码保护。仅在用户明确授权后单独执行 `.\scripts\wch-loop.cmd isp-unprotect -ProjectDir <工程> -ConfirmUnprotect`；先核对型号、UID、BootLoader、保护状态（RDPR/WRP），调用 `wchisp config unprotect` 后重新读取并确认 `unprotected`。保护状态下无法备份，解除保护可能擦除原固件；日志和报告单独生成，操作本身不烧录，成功后仍需重新 probe 并再次授权才可烧录。必须使用包含 `WriteConfig` 修复的 wchisp 构建：`0.3.0` release 会显示成功但实际未解除，Skill 会通过重新 `info` 判定 FAIL；已实测 `nightly`（2026-11-15）。
+默认写入流程不会自动解除代码保护。仅在用户明确授权后单独执行 `.\scripts\wch-loop.cmd isp-unprotect -ProjectDir <工程> -ConfirmUnprotect`；先核对型号、UID、BootLoader、保护状态（RDPR/WRP），调用 `wchisp config unprotect` 后重新读取并确认 `unprotected`。保护状态下无法备份，解除保护可能擦除原固件；日志和报告单独生成，操作本身不烧录，成功后仍需重新 probe 并再次授权才可烧录。必须使用包含 `WriteConfig` 修复的 wchisp 构建：`0.3.0` release 会显示成功但实际未解除，Skill 会通过重新 `info` 判定 FAIL；已实测 `nightly`（2026-11-15）。`isp-unprotect` 默认拒绝未命中受测哈希的外部构建，确需其他已核对构建时显式设置 `wchisp.allow_untested=true`。
 
 ## 串口 ISP 环境
 
@@ -33,11 +33,11 @@ V1.4.1 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执�
 .\scripts\wch-loop.cmd doctor -Task wchisp -ProfilePath 'D:\Project\wch-loop.profile.json'
 ```
 
-目标已经在 ISP 时可用 `-BootMode ready` 单独检查下载工具。缺少工具并获准安装时，使用 `doctor -Task wchisp -Fix -OfflineDir D:\Tools`。安装源、版本校验及可选的分阶段验收见[串口 ISP](references/profiles.md#串口-isp)。
+目标已经在 ISP 时可用 `-BootMode ready` 单独检查下载工具。缺少工具并获准安装时，使用 `doctor -Task wchisp -Fix -OfflineDir D:\Tools`。安装源、版本校验及可选的分阶段验收见[串口 ISP](references/profiles.md#串口-isp)。wchisp 是第三方 GPL-2.0 工具，不随 Skill 分发；许可与来源说明见 [NOTICE](NOTICE)。
 
 ## 实测范围
 
-V1.4.1 仅做主机自检、临时目录安装测试和离线回归。下面的实板记录来自 V1.4.0。CH32V208WBU6 采用手动 BOOT 和 `ready` 模式，测试板未执行整片备份。下载和 APP 验收分两次完成，免按键上电握手尚待实板验证。
+V1.4.2 前期验收在 CH32V208WBU6 上使用手动 BOOT 和 `ready` 模式，完成 ISP 探测、下载和协议校验。恢复 APP 后通过 `-FlashRunId` 关联串口采集及周期断言。测试板未执行整片备份，分阶段结果为 `full_loop=false`。免按键握手尚待实板验证。本次发布前新增的工具原子替换和 APP 输出诊断仅做离线测试。
 
 V1.4.0 串口 ISP 使用外部 `wchisp.exe`（不随包分发），等待握手还需 Python 和 pyserial。已在 CH32V208WBU6（COM8，PA9/PA10，CH340）实板验证只读 probe、受保护目标拦截、`isp-unprotect`（使用修复版 nightly wchisp）、解除后 probe、单镜像 flash 和 ISP verify；`wchisp 0.3.0` release 的 `WriteConfig` 缺陷会导致解除保护无效。执行 `scripts\wch-loop.cmd doctor -Task wchisp` 检查依赖。
 

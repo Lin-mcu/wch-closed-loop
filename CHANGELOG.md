@@ -2,6 +2,17 @@
 
 格式参考 Keep a Changelog；版本号遵循 SemVer。
 
+## [1.4.2] - 2026-12-22
+
+- 修复工具时在同一目录原子替换并复核 SHA-256。安装后复核失败时尝试恢复旧副本。
+- ISP 帧头异常或等待超时时提示疑似 APP 输出及启动条件。精简入口中的低频操作说明，详细步骤保留在配置指南。
+
+- 修复中文 Windows 下串口被占用时 `Get-IspTarget` 无法识别本地化错误（如“拒绝访问”）、未给出释放端口提示的问题。
+- `isp-unprotect` 默认要求命中受测 SHA-256 的 wchisp 构建；外部构建需显式设置 `wchisp.allow_untested=true` 并记录警告，避免旧 `0.3.0` release 到解除阶段才失败。
+- `doctor -Task wchisp -Fix` 可在替换包通过受测哈希校验后修复损坏的 runtime wchisp；`Install-IspTool` 只在哈希验证通过后覆盖损坏副本。
+- wchisp 后端的 `monitor`/`serial` 不再静默忽略 `reset.mode`：记录 INFO 并明确需外部复位/BOOT 控制。
+- 同步 `references/environment.md`（wchisp 任务、runtime、安装/哈希与版本）、`NOTICE`（wchisp GPL-2.0 外部工具）、README/Profile/故障排查说明，并扩展离线回归（中文端口占用、未受测解除保护拒绝、分阶段验收失败分支、runtime 修复）。
+
 ## [1.4.1] - 2026-12-22
 
 - 统一 wchisp 发现和自检，复用受测 runtime，增加独立离线及 HTTPS 修复、哈希核验、版本与来源记录。ready 模式按需检查依赖。

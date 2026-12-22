@@ -382,7 +382,12 @@ try {
             $ispTool = Find-IspTool $profile.wchisp
             if (!$ispTool) { throw 'Missing wchisp.exe. Run doctor -Task wchisp or set wchisp.path.' }
             $ispExe=$ispTool.path
-            if (!$ispTool.tested_build) { Log 'External build: confirm chip support and WriteConfig fix before unprotect. Release 0.3.0 can falsely report success.' }
+            if (!$ispTool.tested_build) {
+                if ($Action -eq 'isp-unprotect' -and "$($profile.wchisp.allow_untested)" -ne 'true') {
+                    throw 'isp-unprotect requires a tested wchisp build. Set wchisp.allow_untested=true only after confirming the WriteConfig fix.'
+                }
+                Log 'External build: confirm chip support and WriteConfig fix before unprotect. Release 0.3.0 can falsely report success.'
+            }
             Log "wchisp $($ispTool.version) via $($ispTool.source) SHA256=$($ispTool.sha256)"
             $ispArgs = @('-s','-p',$ispPort)
         }

@@ -16,10 +16,19 @@ function Start-IspEntry {
 
 function Get-IspTarget {
     $r = Invoke-Exe $ispExe ($ispArgs + @('info')) 20
-    if ($r.text -match 'access is denied|permission denied|os error 5\b|resource busy|port is busy') {
+    if ($r.text -match 'access is denied|permission denied|os error 5\b|resource busy|port is busy|process cannot access the file|\u62d2\u7edd\u8bbf\u95ee|\u8bbf\u95ee\u88ab\u62d2\u7edd|\u62d2\u7edd\u5b58\u53d6|\u5b58\u53d6\u88ab\u62d2') {
         throw "Cannot open $ispPort. Close ISP Studio or serial monitors using this port and check permissions."
     }
     if ($r.code -or $r.text -notmatch 'Chip:\s+([A-Za-z0-9_-]+)\[0x([0-9a-f]{4})\]\s+\(Code Flash:\s*(\d+)KiB') {
+        if ($r.text -match 'invalid serial header\s*\[\s*(?:0x)?([0-9a-f]{2})\s*,\s*(?:0x)?([0-9a-f]{2})\s*\]') {
+            $a=[Convert]::ToInt32($Matches[1],16)
+            $b=[Convert]::ToInt32($Matches[2],16)
+            $hint='Unexpected UART data.'
+            if ($a -ge 32 -and $a -le 126 -and $b -ge 32 -and $b -le 126) {
+                $hint="Possible APP output '$([char]$a)$([char]$b)'."
+            }
+            throw "$hint Check $ispPort, BOOT/ISP settings and reset or power-cycle per board manual. $($r.text)"
+        }
         throw "Cannot identify UART ISP target: $($r.text)"
     }
     $name=$Matches[1]; $id=$Matches[2]; $size=[int64]$Matches[3]*1024

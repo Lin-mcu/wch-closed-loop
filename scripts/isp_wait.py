@@ -9,9 +9,15 @@ IDENTIFY = b"\x57\xab" + BODY + bytes([sum(BODY) & 255])
 def wait_isp(port, seconds, clock=time.monotonic):
     end = clock() + seconds
     pending = bytearray()
+    text_run = 0
+    saw_text = False
     while clock() < end:
         port.write(IDENTIFY)
-        pending.extend(port.read(64))  # 10 ms timeout, including partial frames
+        chunk = port.read(64)  # 10 ms timeout, including partial frames
+        for byte in chunk:
+            text_run = text_run + 1 if 32 <= byte <= 126 else 0
+            saw_text |= text_run >= 6
+        pending.extend(chunk)
         while len(pending) >= 9:
             if pending[:4] == b"\x55\xaa\xa1\x00":
                 size = int.from_bytes(pending[4:6], "little")
@@ -21,6 +27,9 @@ def wait_isp(port, seconds, clock=time.monotonic):
                     if sum(pending[2:6+size]) & 255 == pending[6+size]:
                         return pending[6:8].hex()
             del pending[0]
+    if saw_text:
+        raise TimeoutError("Possible APP output while waiting for ISP. Check UART port, "
+                           "BOOT/ISP settings and power-cycle per board manual.")
     raise TimeoutError("No ISP handshake. Check UART pins, power cycle and no-key option; "
                        "if unsupported, set BOOT/ISP jumper per board manual before power-up.")
 

@@ -17,7 +17,10 @@ elseif ($Action -eq 'serial' -and !$doSerial) {
     $seconds = if ($profile.serial.seconds) { [double]$profile.serial.seconds } else { 6.5 }
     $resetMode = if ($profile.reset -and $profile.reset.mode) { "$($profile.reset.mode)" } elseif ($needReset) { 'wlink_reset_quit' } else { 'none' }
     $resetCustom = if ($profile.reset) { "$($profile.reset.custom_cmd)" } else { '' }
-    if ($isIsp) { $resetMode = 'none' }
+    if ($isIsp) {
+        if ($resetMode -ne 'none') { Log "INFO: wchisp monitor/serial reset.mode=$resetMode is ignored; use external reset/boot control." }
+        $resetMode = 'none'
+    }
     if ($backend -eq 'openocd' -and $resetMode -ne 'custom') { $resetMode = 'none' }
     $resetNote = ''
     $triggerCmd = $null

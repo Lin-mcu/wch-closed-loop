@@ -57,7 +57,22 @@ function Install-IspTool([string]$offline, [string]$url) {
         if ((Get-Sha256 $tmp) -ne $script:IspHash) {
             throw "wchisp SHA256 mismatch. Nightly may have changed. Supply $script:IspBuild via -OfflineDir."
         }
-        [IO.File]::Move($tmp,$dest)
+        $previous = "$tmp.previous"
+        if ([IO.File]::Exists($dest)) {
+            [IO.File]::Replace($tmp,$dest,$previous)
+        } else {
+            [IO.File]::Move($tmp,$dest)
+        }
+        try {
+            if ((Get-Sha256 $dest) -ne $script:IspHash) { throw 'Installed wchisp SHA256 mismatch' }
+        } catch {
+            if ([IO.File]::Exists($previous)) {
+                [IO.File]::Replace($previous,$dest,"$tmp.rejected")
+                [IO.File]::Delete("$tmp.rejected")
+            }
+            throw
+        }
+        [IO.File]::Delete($previous)
     } finally {
         [IO.File]::Delete($tmp)
         [IO.File]::Delete("$tmp.zip")

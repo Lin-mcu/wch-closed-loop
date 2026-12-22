@@ -13,3 +13,4 @@ The following are NOT bundled and must be installed separately by the user:
   - WCH RISC-V Embedded GCC toolchain (GCC, GPL; obtain from WCH or an internal mirror)
   - GNU make, Python, pyserial, cppcheck (installed via winget/pip or internal mirrors)
   - WCH-LinkE / WCH-Link USB driver
+  - wchisp (ch32-rs/wchisp, https://github.com/ch32-rs/wchisp, GPL-2.0; optional UART ISP helper installed on demand by `doctor -Task wchisp -Fix` or supplied by the user)

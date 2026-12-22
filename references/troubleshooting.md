@@ -4,6 +4,8 @@
 
 ## 串口相关
 
+若 ISP 提示 `Possible APP output`，例如帧头 `[5b, 44]` 可解码为 `[D`，可能仍在接收应用日志。先核对 COM 口和 ISP 引脚，再按板卡说明设置 BOOT 并复位或重新上电。可打印字符只是线索，不能证明实际启动模式。检查正常后先用 `probe` 确认目标。
+
 | 现象 | 可能原因 | 处理 |
 |---|---|---|
 | `serial` 步骤 `lines=0`、`only 0 [DATA] lines captured`，原始日志空 | ① 选错 COM 口（CH340 双通道 COM3/COM4 等）② 固件没打印/没初始化 UART/复用配置错 ③ 物理通道未接（TX/RX/共地、RS-485 方向电路）④ 波特率不匹配 ⑤ 芯片没跑起来 | 看 `doctor.ps1 -Hardware` 列出的串口、核对 profile `serial.port`；核对原理图确认调试 TX 接到 CH340 哪一路；确认固件确实每 500 ms/1 s 打印；换 `-SerialPort` 试另一路；必要时在固件打印 RCC/GPIO/UART 寄存器快照（`[CLK]` 行）确认外设已初始化 |
@@ -38,8 +40,11 @@
 | `wlink dump` 输出带 ANSI 颜色 | 终端彩色输出；脚本已剥离 | 直接看日志即可 |
 | 串口 ISP `probe` / `flash` FAIL：`Target protected` 或 `ISP target changed or protected` | RDPR 读保护（`protected`）或 WRP 写保护（`write_protected`）；Skill 不自动解除保护 | 先确认芯片原固件是否可丢弃。仅在明确授权后单独执行 `isp-unprotect -ProjectDir <工程> -ConfirmUnprotect`，成功后重新 probe 并再次取得烧录授权；不要手工绕过保护检查 |
 | `isp-unprotect` FAIL：`already unprotected` / `Cannot confirm protection` / `Target mismatch` | 目标并未处于受保护状态、状态未知、UID/型号不匹配，或 Profile 缺少 `chip.uid`、`chip.model`/`probe_match`、`wchisp.port`、`flash.tool=wchisp` | 停止操作并核对 `probe.log`、Profile 与接线；缺少 `-ConfirmUnprotect` 时退出码 2 属预期，需用户明确授权后再加该开关 |
-| `isp-unprotect` FAIL：`wchisp unprotect failed` 或 `Unprotect not confirmed` | `wchisp config unprotect` 退出非 0、解除后身份变化或重新读取仍非 `unprotected`；常见于 `wchisp 0.3.0` release 的 `WriteConfig` 长度缺陷（日志打印 `Code Flash unprotected` 但实际仍为 `protected`） | 查看 `unprotect\unprotect.log`、`unprotect\after.log` 和 `device_state`；改用包含 `WriteConfig` 修复的 wchisp 构建（已实测 `nightly` 2026-11-15）；仍不得直接继续烧录，先重新 probe 确认 `unprotected` 并重新取得烧录授权 |
+| `isp-unprotect` FAIL：`wchisp unprotect failed` 或 `Unprotect not confirmed` | `wchisp config unprotect` 退出非 0、解除后身份变化或重新读取仍非 `unprotected`；常见于 `wchisp 0.3.0` release 的 `WriteConfig` 长度缺陷（日志打印 `Code Flash unprotected` 但实际仍为 `protected`） | 查看 `unprotect\unprotect.log`、`unprotect\after.log` 和 `device_state`；改用包含 `WriteConfig` 修复的受测 wchisp 构建（已实测 `nightly` 2026-11-15）；仍不得直接继续烧录，先重新 probe 确认 `unprotected` 并重新取得烧录授权 |
+| `isp-unprotect` FAIL：`requires a tested wchisp build` | 当前 wchisp 未命中受测 SHA-256（`wchisp.path` / `WCHISP_PATH` / PATH 外部版本） | 改用 `%LOCALAPPDATA%\wch-closed-loop\runtime\wchisp\nightly-20261115\wchisp.exe` 或运行 `doctor -Task wchisp -Fix -OfflineDir <目录>`；仅当已核对其他构建包含 `WriteConfig` 修复时才在 Profile 设 `wchisp.allow_untested=true` |
 | 解除保护后想继续烧录 | `isp-unprotect` 只解除保护并记录报告，不自动续烧 | 重新运行 `probe` 核对 UID/型号/保护状态，记录新的 `unprotected` 证据；再次取得明确授权后才单独执行 `flash` 或 `run` |
+| `doctor -Task wchisp -Fix` 修复损坏的 runtime 失败 | 替换包缺失、下载失败，或 EXE SHA-256 与受测 `nightly-20261115` 不一致 | 用 `-OfflineDir` 提供受测 `wchisp.exe` 或 `wchisp-win-x64.zip`；损坏的 runtime 只有在替换包哈希一致时才会被覆盖；上游 nightly 更新后哈希不符会停止，不要绕过校验 |
+| wchisp Profile 里设置了 `reset.mode=custom` 但串口采集没有复位 | wchisp 后端的 `monitor`/`serial` 固定按 `reset.mode=none` 采集，不执行 `reset.custom_cmd` | 日志会记录 INFO；手动/外部完成复位或 BOOT 切换，或进行 `flash` 后用 `-FlashRunId` 在 `test`/`monitor` 中关联分阶段验收 |
 
 ## 备份门槛
 

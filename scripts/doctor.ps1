@@ -352,7 +352,17 @@ if ($Task -notin 'all','wchisp' -and $Fix) { throw 'Use full doctor for -Fix (in
 if ($Hardware -and $Task -notin 'all','wlink') { throw '-Hardware is for wlink only' }
 $fixRun = $false
 if ($Fix -and $Task -eq 'wchisp') {
-    if (!(Find-IspTool $ispSettings)) {
+    $needInstall=$false
+    try {
+        if (!(Find-IspTool $ispSettings)) { $needInstall=$true }
+    } catch {
+        $msg=$_.Exception.Message
+        if ($msg -like 'wchisp SHA256 mismatch:*' -and (Test-Path -LiteralPath (Get-IspRuntimePath) -PathType Leaf)) {
+            $needInstall=$true
+            Add-FixLog ("[fix] runtime wchisp hash mismatch: " + $msg)
+        } else { throw }
+    }
+    if ($needInstall) {
         if ($ispSettings.sha256 -and $ispSettings.sha256 -ne $script:IspHash) { throw 'Profile requires another build. Set wchisp.path.' }
         Install-IspTool $OfflineDir $IspZipUrl
         Add-FixLog "Installed verified $script:IspBuild in user runtime"
