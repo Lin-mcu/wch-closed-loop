@@ -26,7 +26,10 @@ param(
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
 Initialize-Utf8Console
 
-if (-not $InstallDir) { $InstallDir = Join-Path (Get-DataRoot) 'skill' }
+$ErrorActionPreference = 'Stop'
+if (-not $InstallDir) {
+    $InstallDir = if (!$FromDir -and !$FromZip -and (Test-Path -LiteralPath (Join-Path (Get-SkillRoot) '.git'))) { Get-SkillRoot } else { Join-Path (Get-DataRoot) 'skill' }
+}
 $dst = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 
 function Get-DirVersion([string]$dir) {
@@ -40,14 +43,8 @@ function Copy-SkillFiles([string]$srcDir, [string]$dstDir) {
     if (-not (Test-Path -LiteralPath (Join-Path $dstDir 'scripts\install.ps1'))) { throw ("install dir is not initialized: " + $dstDir + " ; extract/clone the release first or run its scripts\install.ps1") }
     $srcFull = (Resolve-Path -LiteralPath $srcDir).Path.TrimEnd('\')
     if ($srcFull.ToLowerInvariant() -eq $dstDir.ToLowerInvariant()) { Write-Host 'source equals install dir: nothing to copy'; return }
-    $excludeTop = @('.git', 'dev', 'dist', 'reports', 'backups', 'runtime', 'obj', '__pycache__')
-    $excludePattern = '\.local\.json$|\.zip$|\.bundle$'
-    Get-ChildItem -LiteralPath $srcFull -Force | ForEach-Object {
-        $name = $_.Name
-        if ($_.PSIsContainer -and ($excludeTop -contains $name)) { return }
-        if (-not $_.PSIsContainer -and ($name -match $excludePattern)) { return }
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dstDir $name) -Recurse -Force
-    }
+    . (Join-Path $PSScriptRoot 'lib\deploy.ps1')
+    Copy-LoopRelease $srcFull $dstDir
 }
 
 if ($Check) {
@@ -77,10 +74,10 @@ if ($FromZip) {
     if (-not (Test-Path -LiteralPath $FromZip -PathType Leaf)) { Write-Host ("ERROR: zip not found: " + $FromZip); exit 2 }
     $zip = (Resolve-Path -LiteralPath $FromZip).Path
     Write-Host ("zip sha256: " + (Get-Sha256 $zip) + "  " + $zip)
-    $tmp = Join-Path $env:TEMP ("wch-loop-update-" + (Get-LocalStamp))
-    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+    $tmp = Join-Path $env:TEMP ('wch-loop-update-' + [guid]::NewGuid().ToString())
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$tmp)
     $skill = Get-ChildItem -LiteralPath $tmp -Recurse -Depth 3 -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $skill) { Write-Host 'ERROR: zip does not contain SKILL.md'; exit 2 }
     $FromDir = Split-Path -Parent $skill.FullName
@@ -112,4 +109,4 @@ $instArgs = @{ InstallDir = $dst }
 if ($LinkAgents) { $instArgs.LinkAgents = $true; if ($AgentSkillDirs.Count -gt 0) { $instArgs.AgentSkillDirs = $AgentSkillDirs } }
 if ($SkipDoctor) { $instArgs.SkipDoctor = $true } else { if ($NoFix) { $instArgs.NoFix = $true }; if ($OfflineDir) { $instArgs.OfflineDir = $OfflineDir } }
 & (Join-Path $dst 'scripts\install.ps1') @instArgs
-exit 0
+exit $LASTEXITCODE

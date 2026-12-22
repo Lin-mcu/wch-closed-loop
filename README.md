@@ -1,6 +1,17 @@
 # wch-closed-loop
 
-V1.4.2 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
+V1.4.3 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
+
+## 同事首次使用
+
+Windows x64 用户可直接运行脚本。希望 Agent 自动发现 Skill 时，首次双击根目录的 **一键安装.cmd**。它根据当前用户已有的配置目录创建 Windows 目录链接，随后执行基础自检。**环境检查.cmd** 可单独检查基础环境。两个入口都不会自动安装依赖或连接硬件。
+
+| 获取方式 | 首次操作 | 后续更新 |
+|---|---|---|
+| Git | 在克隆目录双击一键安装，保留仓库路径 | 在原目录执行 `git pull --ff-only`，无需重装 |
+| 发布 ZIP | 校验后完整解压，双击一键安装，成功后可删除解压目录 | 解压新版并再次双击安装，或用下方更新命令 |
+
+ZIP 默认复制到 `%LOCALAPPDATA%\wch-closed-loop\skill`。设置 `WCH_LOOP_DATA` 时改为该目录下的 `skill`。标准包含 wlink，其他工具按任务准备。首次使用前关闭旧会话，打开新会话输入 `$wch-closed-loop` 或直接要求 Agent 读取 `SKILL.md`。未显示时可重启 Agent。
 
 ## 快速开始
 
@@ -47,7 +58,26 @@ V1.3.1 仅整理文档和模板。V1.3.0 在 CH32V208RBT6 + WCH-LinkE 的 GPIO_T
 
 ## 安装及更新
 
-- `scripts\install.ps1` 默认只诊断。按需使用 `-LinkAgents` 创建 OpenCode 目录链接，`-AgentSkillDirs` 可指定其他目录。仅获授权后用 `-Fix` 安装依赖，离线工具目录用 `-OfflineDir` 指定。
+`-LinkAgents` 按以下目录识别。也可以明确指定目标，不依赖自动检测。
+
+| Agent | 检测目录（相对用户主目录） | 链接位置 |
+|---|---|---|
+| Codex | `.codex` | `.agents\skills\wch-closed-loop` |
+| OpenCode | `.config\opencode` | `.config\opencode\skills\wch-closed-loop` |
+| Claude Code | `.claude` | `.claude\skills\wch-closed-loop` |
+
+```powershell
+# 只链接 Codex
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -Agents codex
+# 指定多个 Agent
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -Agents codex,opencode,claude
+# 其他 Agent 的 skills 父目录
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -AgentSkillDirs 'D:\MyAgent\skills'
+```
+
+相同链接可重复使用。遇到同名真实目录或不同目标的链接，保留原内容并报告 SKIP，安装返回非零。没有检测到 Agent 时先启动相应客户端或使用上面的指定方式。只在获准后使用 `-Fix` 安装依赖。
+
+
 - Git 安装可用 `scripts\update.ps1 -Check` 查看远程标签，运行 `scripts\update.ps1` 快进更新。解压安装使用 `scripts\update.ps1 -FromZip <新包路径>`。
 
 ## 数据和维护
@@ -61,6 +91,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File dev\checks.ps1
 python dev\test_loop.py
 python dev\test_monitor.py
 python dev\test_isp_tools.py
+python dev\test_deploy.py
 powershell -NoProfile -ExecutionPolicy Bypass -File dev\release.ps1
 ```
 
