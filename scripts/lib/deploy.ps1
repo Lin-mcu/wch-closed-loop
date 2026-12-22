@@ -8,7 +8,7 @@ function Copy-LoopRelease([string]$sourceDir, [string]$destinationDir) {
     }
     [void][IO.Directory]::CreateDirectory($destinationDir)
     foreach ($item in Get-ChildItem -LiteralPath $sourceDir -Force) {
-        if ($item.Name -in '.git','dev','dist','reports','backups','runtime','offline','obj','__pycache__' -or
+        if ($item.Name -in '.git','.wch-loop','dev','dist','reports','backups','runtime','offline','obj','__pycache__' -or
             $item.Name -match '\.local\.json$|\.zip$|\.bundle$|\.log$') { continue }
         $dest = Join-Path $destinationDir $item.Name
         if ($item.PSIsContainer -and [IO.Directory]::Exists($dest)) {

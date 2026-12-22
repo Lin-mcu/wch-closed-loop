@@ -14,9 +14,19 @@ def main(directory, port):
     duration = float(config.get("seconds", 6))
     if duration <= 0:
         raise ValueError("seconds must be positive")
-    with serial.Serial(port, int(config.get("baud", 115200)), timeout=.1,
-                       bytesize=config.get("data_bits", 8), parity=config.get("parity", "N"),
-                       stopbits=config.get("stop_bits", 1)) as stream:
+    # Only retry opening the just-released ISP port, never replay requests.
+    deadline = time.monotonic() + (0.5 if config.get("isp_handoff") else 0)
+    while True:
+        try:
+            stream = serial.Serial(port, int(config.get("baud", 115200)), timeout=.1,
+                                   bytesize=config.get("data_bits", 8), parity=config.get("parity", "N"),
+                                   stopbits=config.get("stop_bits", 1))
+            break
+        except serial.SerialException:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.025)
+    with stream:
         if config.get("trigger"):
             proc = subprocess.run(config["trigger"], check=True, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if config.get("check_ocd"):

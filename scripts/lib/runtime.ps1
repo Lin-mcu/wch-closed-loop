@@ -64,7 +64,7 @@ function Get-RestoreParts {
         $start = Convert-HexOrIntToInt64 $region.address
         if ($start -lt $cursor -or $start -gt $flashLimit -or [int64]$region.size -lt 0) { throw 'Invalid restore ranges' }
         if ($start -gt $cursor) {
-            $file=Join-Path (Split-Path -Parent $saved.file) "restore_$($runId)_$cursor.bin"
+            $file=Join-Path $runDir "flash\restore_$($runId)_$cursor.bin"
             [void]$restoreTemps.Add($file)
             [IO.File]::WriteAllBytes($file,$data[($cursor-$flashBase)..($start-$flashBase-1)])
             @{file=$file;address=$cursor;sha256=(Get-Sha256 $file)}

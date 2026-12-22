@@ -36,7 +36,7 @@ $result = [ordered]@{
     channel        = $channel
     action         = $Action
     device_state   = $deviceState
-    evidence       = @{isp_verify=[bool]$steps.verify.data.isp_verify;isp_unprotect=[bool]($steps.Contains('unprotect') -and $steps['unprotect'].status -eq 'PASS');native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
+    evidence       = @{isp_entry=$steps.isp_entry.data;isp_verify=[bool]$steps.verify.data.isp_verify;isp_unprotect=[bool]($steps.Contains('unprotect') -and $steps['unprotect'].status -eq 'PASS');native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
     scope          = $scope
     full_loop      = $complete
     staged_acceptance = $(if ($steps.link_flash.data) { @{flash=$steps.link_flash.data;assertions_passed=($functional -and $verdict -eq 'PASS');device_reprobed=$false} })
@@ -107,6 +107,11 @@ foreach ($k in $steps.Keys) {
 }
 [void]$md.Add('')
 [void]$md.Add('## Key evidence')
+if ($steps.isp_entry) {
+    $entry = $steps.isp_entry.data
+    [void]$md.Add("- ISP mode: $($entry.mode), prompts: $($entry.attempts -join ', '), handshake: $($entry.handshake), physical BOOT action: $($entry.physical_boot)")
+    if ($entry.layout) { [void]$md.Add("- ISP layout: " + ($entry.layout | ConvertTo-Json -Compress)) }
+}
 if ($result.staged_acceptance) {
     [void]$md.Add("- Linked ISP flash $FlashRunId, prior UID $priorUid, SHA256 $priorHash")
     [void]$md.Add("- Current assertions passed: $($result.staged_acceptance.assertions_passed). Device identity not re-probed.")

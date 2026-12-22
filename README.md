@@ -1,6 +1,6 @@
 # wch-closed-loop
 
-V1.4.3 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
+V1.5.0 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
 
 ## 同事首次使用
 
@@ -41,14 +41,14 @@ ZIP 默认复制到 `%LOCALAPPDATA%\wch-closed-loop\skill`。设置 `WCH_LOOP_DA
 仅用 wlink、OpenOCD 或采集日志时无需安装 wchisp。已有工具会自动复用。选用 ISP 后，可在 Skill 根目录执行专项检查。
 
 ```powershell
-.\scripts\wch-loop.cmd doctor -Task wchisp -ProfilePath 'D:\Project\wch-loop.profile.json'
+.\scripts\wch-loop.cmd doctor -Task wchisp -ProjectDir 'D:\Project' -ProfilePath 'D:\Project\wch-loop.profile.json'
 ```
 
 目标已经在 ISP 时可用 `-BootMode ready` 单独检查下载工具。缺少工具并获准安装时，使用 `doctor -Task wchisp -Fix -OfflineDir D:\Tools`。安装源、版本校验及可选的分阶段验收见[串口 ISP](references/profiles.md#串口-isp)。wchisp 是第三方 GPL-2.0 工具，不随 Skill 分发；许可与来源说明见 [NOTICE](NOTICE)。
 
 ## 实测范围
 
-V1.4.2 前期验收在 CH32V208WBU6 上使用手动 BOOT 和 `ready` 模式，完成 ISP 探测、下载和协议校验。恢复 APP 后通过 `-FlashRunId` 关联串口采集及周期断言。测试板未执行整片备份，分阶段结果为 `full_loop=false`。免按键握手尚待实板验证。本次发布前新增的工具原子替换和 APP 输出诊断仅做离线测试。
+V1.4.2 前期验收在 CH32V208WBU6 上使用手动 BOOT 和 `ready` 模式，完成 ISP 探测、下载和协议校验。恢复 APP 后通过 `-FlashRunId` 关联串口采集及周期断言。测试板未执行整片备份，分阶段结果为 `full_loop=false`。免按键握手尚待实板验证。CH584M 的 V1.4.2 测试报告记录了按住 S3 上电，验证了手动 ISP 写入与协议校验。V1.5.0 新增路径仅做离线验证。
 
 V1.4.0 串口 ISP 使用外部 `wchisp.exe`（不随包分发），等待握手还需 Python 和 pyserial。已在 CH32V208WBU6（COM8，PA9/PA10，CH340）实板验证只读 probe、受保护目标拦截、`isp-unprotect`（使用修复版 nightly wchisp）、解除后 probe、单镜像 flash 和 ISP verify；`wchisp 0.3.0` release 的 `WriteConfig` 缺陷会导致解除保护无效。执行 `scripts\wch-loop.cmd doctor -Task wchisp` 检查依赖。
 
@@ -82,7 +82,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -AgentSk
 
 ## 数据和维护
 
-默认备份在 `%LOCALAPPDATA%\wch-closed-loop\backups\<UID>\`。建议在工程内忽略 `reports/`、`backups/` 和 `*.local.json`。可用 `scripts\prune.ps1 -ProjectDir <工程> -Keep 30 -WhatIf` 预览过期报告，不清理备份。
+新工程的运行文件集中在工程目录下的 `.wch-loop/`。配置可用 `init -Save` 生成，报告入口为 `reports/latest.json`，备份在 `backups/<UID>/`。旧报告目录可继续使用，旧公共备份只读复核。工具链仍可共享。建议在工程 Git 中忽略 `.wch-loop/` 和 `*.local.json`，尤其不要提交设备备份。按需单独共享脱敏配置。
+
+可用 `scripts\prune.ps1 -ProjectDir <工程> -Keep 30 -WhatIf` 预览过期报告，不清理备份。
 
 在源码仓库维护 `VERSION` 与 [变更记录](CHANGELOG.md)。检查通过后可打包到 `dist/`，同时生成包内逐文件校验清单和外部 ZIP 校验值。
 

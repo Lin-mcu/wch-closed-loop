@@ -66,7 +66,7 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 | 操作 | 范围 |
 |---|---|
 | doctor -Task base | 系统、PowerShell、脚本与数据目录。另可选 build、check、serial、wlink、openocd、wchisp、all。build 按标准 GCC + Make 环境诊断，自带构建脚本按实际退出码判断 |
-| init | 输出最小构建草稿 JSON；`-Save` 仅在无 Profile 时写入 `wch-loop.profile.json`；唯一候选才填 cmd/bin，否则为 null |
+| init | 输出最小构建草稿 JSON；`-Save` 仅在无 Profile 时写入 `.wch-loop/profile.json`；唯一候选才填 cmd/bin，否则为 null |
 | inspect | 输出 JSON，包括构建候选、工程文件、已有产物和未确认线索。无运行报告，不执行构建 |
 | monitor | 按 `monitor` 配置采集日志（command/tcp/udp/serial/sdi）；无打印通道时可省略 |
 | debug | 单独执行 OpenOCD 快照：halt，读 PC/SP 及可选 `wch_loop_snapshot`，随后 resume 或 `debug.reset_after` 的 reset run；不烧录、不计功能通过 |
@@ -85,7 +85,7 @@ tests 的 timeout_s、retries、expect_regex 均可省略。超时记为 124 并
 
 ## 配置来源
 
-- -ProfilePath 可以指向项目以外的临时文件。否则依次查找工程根目录的 wch-loop.profile.json、profile.json 和 docs/wch-loop 下的同名文件。使用子目录配置时建议传 -ProjectDir，也可设置 project.dir（相对配置文件）。
+- -ProfilePath 可以指向项目以外的临时文件。否则依次查找工程下的 `.wch-loop/profile.json`、根目录的 wch-loop.profile.json、profile.json 和 docs/wch-loop 下的同名文件。使用子目录配置时建议传 -ProjectDir，也可设置 project.dir（相对配置文件）。
 - 无 Profile 也能 inspect、build、probe 和指定串口采集。构建只自动选择唯一的 tools/build.ps1、build.ps1、build.cmd、build.bat 或 Makefile。多个候选用 -BuildCommand 指定。默认只自动选唯一 BIN，通配符也必须唯一。缺少目标识别配置时 run 保留构建结果并返回 PARTIAL，独立 flash 在写入前中止。
 - 可选 name、schema_version（默认 1）、vendor（默认 wch）、output.reports_dir。使用 -ReportsDir 可以覆盖输出目录。模板见 [wlink](../assets/profile_template.json)、[OpenOCD](../assets/profile_openocd.json)。所有 null 均表示未填写。不要直接照抄其他板卡的配置。
 
@@ -105,9 +105,9 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 
 - chip.probe_match 是实际探测行的 PowerShell 正则，写入前必需。使用能区分目标的型号，chip.model 使用完整型号词匹配（需要系列或封装变体时只指定 probe_match），可加 chip.model、chip.uid 或 wlink 的 chip.chipid 核对。wlink 另需 chip.wlink_chip，取本机 wlink flash --help 给出的系列。多探针时配置 wlink.device 为稳定的 VID:PID:SERIAL，缺省仅允许唯一探针。执行期间不能换板。
 - chip.flash_base 为本工具的物理映射起点，允许显式零。chip.flash_size_bytes 为可用窗口上限，不能大于探测容量。整片备份缺少探测容量时需提供 chip.physical_size 或明确的 backup.size_bytes，单位字节。备份覆盖从基址开始的连续程序 Flash，不自动包括选项字节、独立数据区或其他映射。
-- 单 BIN 从 flash.address 写入，省略则使用 chip.flash_base。多镜像设置 flash.images，每个元素为 file 和 address。示例 `[{"file":"boot.bin","address":"0x0"},{"file":"app.bin","address":"0x4000"}]` 仅示意。ELF 使用 RISC-V ELF32 小端可执行文件的 PT_LOAD 物理地址，HEX 使用记录地址，两者均不要另填 address，需要 Python 3。地址不会自动重映射。所有段先检查后写入，回读按有效字节逐段对比。
+- 单 BIN 从 flash.address 写入，省略则使用 chip.flash_base。多镜像设置 flash.images，每个元素为 file 和 address。示例 `[{"file":"boot.bin","address":"0x0"},{"file":"app.bin","address":"0x4000"}]` 仅示意。ELF 使用 RISC-V ELF32 小端可执行文件的 PT_LOAD 物理地址，HEX 使用记录地址，建议省略 address，需要 Python 3。若提供的地址与首段一致则提示后忽略，冲突时在探测前停止。地址不会自动重映射。所有段先检查后写入，回读按有效字节逐段对比。
 - flash.erase 默认 true。wlink 首段传 -e，可能整片擦除，后续段不再指定 -e。只指定 APP 偏移不能保护 Boot。flash.preserve 为含 address 和 size 的区域数组。wlink 和自定义烧录无法由框架保证擦除边界，声明保护区后拒绝相应写入。OpenOCD 按确认的均匀擦除块取整检查。相交的段或擦除块需由工程先合并。擦除块内未写入的间隙数据可能丢失。多段操作不具备掉电原子性。
-- backup.mode 默认 first，在每次写入前创建或复核整片备份，即使 erase=false。always 每次新建，manual 仅接受已核验备份，off 只供明确豁免的空白开发板。UID 缺失或不可用时不复用。独立 backup 可用 backup.range.address 和 backup.range.size 只读指定区域，单独记入 ranges.json，不用于解除整片备份要求。backup.dir 可选，默认在 WCH_LOOP_DATA 或本地应用数据目录下。backup.chunk_bytes 默认 32768。显式 backup.size_bytes 必须与整片容量一致。
+- backup.mode 默认 first，在每次写入前创建或复核整片备份，即使 erase=false。always 每次新建，manual 仅接受已核验备份，off 只供明确豁免的空白开发板。UID 缺失或不可用时不复用。独立 backup 可用 backup.range.address 和 backup.range.size 只读指定区域，单独记入 ranges.json，不用于解除整片备份要求。backup.dir 可选，默认使用工程 `.wch-loop/backups/`，未指定目录时也会核验旧 WCH_LOOP_DATA 下的整片备份。backup.chunk_bytes 默认 32768。显式 backup.size_bytes 必须与整片容量一致。
 - verify.mode 默认 dump_compare，可选 none。保留单 BIN 的 flash.custom_cmd 和单段 verify.custom_cmd，命令可读取 WCH_LOOP_BIN。自定义烧录另提供 WCH_LOOP_ADDRESS，必须由项目确认工具实际写入和擦除行为。不要使用未审查的命令。
 
 ## 串口 ISP
@@ -116,9 +116,16 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 
 | `wchisp.boot_mode` | 接入前告诉用户 | 脚本行为 |
 |---|---|---|
+| `auto` | 先告知可能需要手动 BOOT，等就绪提示再操作 | 优先上电握手，仅在握手超时后再等待一次手动进入。已知不支持可设 `wchisp.no_key=false`，直接提示手动 |
 | `power_on` | 已确认启用串口免按键。看见等待提示后，保持 USB 串口连接，只给目标板断电再上电。 | 限时重复发送识别请求，使用上电握手窗口 |
 | `manual`（默认） | 不支持免按键或能力不明时，按板卡手册提前设置 BOOT 跳线或按住 ISP 键，在等待时上电。进入后按手册恢复正常启动条件。 | 使用相同的识别等待，用户负责启动条件 |
 | `ready` | 板卡已由固件、按键或其他工具进入 ISP，释放 COM 口后再运行。 | 直接调用 wchisp，不发送额外等待帧 |
+
+每次等待使用独立的 `timeout_s`。串口打开并发送首帧后才提示上电。串口被占用或设备身份不符时不会切换模式重试。工程 `.wch-loop/state.json` 只记录最近匹配目标握手后使用的提示方式。`auto` 在端口、工程型号与指定 UID 匹配时优先沿用手动提示。需要重新试验免按键时显式选择 `power_on`。不自动控制供电。
+
+`evidence.isp_entry` 区分请求模式、尝试顺序、握手结果及实际按键证据。脚本无法观察物理按键，`physical_boot` 保持 `unconfirmed`。需要验证免按键时，建议使用已有应用的板卡，在获准后用 `probe` 多次冷启动，记录全程未按键、未改变跳线及实际识别结果。不得仅凭配置位、握手成功或工具校验判定免按键通过。
+
+`steps.probe.data.flags` 分开报告读写保护、调试及免按键配置。只提取明确字段，系列相关 CFG 位保留原值。未识别的状态为 unknown。当工具输出扇区数时，`evidence.isp_entry.layout` 记录最小和实际擦除扇区数。无法确定扇区映射时不推算地址。填充后长度不能作为擦除上限。
 
 例如部分 CH582/583/584/585 支持上电免按键，可能仅约 40 ms 检测窗口，详见[蓝牙系列接线与启动说明](https://www.cnblogs.com/debugdabiaoge/p/18814305)。确认芯片配置，不能凭型号或空片首次成功推断。无 BOOT 引脚的型号按手册选择软件入口。脚本不会切换供电、配置选项字节或自动解锁。
 
@@ -134,7 +141,7 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 1. 用 `plan` 离线确认 `build.bin`、`chip.model` 或 `chip.probe_match`、`chip.flash_base` 及容量。基址必须为物理 Code Flash 起点。仅允许从该处开始的单段镜像，wchisp 从相对偏移 0 写入。擦除可能涉及整个程序区，不能用于需保留 Boot、参数区或偏移 APP 的工程。
 2. 获准后用 `probe` 查型号、UID、容量和 `flash/probe.log` 中的 BTVER。`manual` 和 `power_on` 使用 115200 波特率，校验识别应答后释放串口，再由 wchisp 重新打开并核对芯片 ID。若重开串口触发复位，需检查控制线。超时先检查供电、串口反向供电、启动配置与 TX/RX 引脚。
 3. 首次和换板先经支持回读的探针完成整片备份。`first` 按 UID、型号、基址、大小和 SHA-256 复核已有备份。各工具标识格式可能不同，无法匹配时停止写入。wchisp 无整片导出，无法执行 `backup`、`restore` 或 `always` 备份。
-4. 获准后用 `flash` 写入并校验，或用 `run` 串联构建和功能断言。单独 `verify` 需要目标处于 ISP。省略 `verify.mode` 或使用 `isp`。成功依据为工具退出码和 `Verify OK`，报告记录 `evidence.isp_verify=true`、`native_readback=false`。默认由 wchisp 请求复位，`reset.mode=none` 保持 ISP。同一 COM 口可继续用于 monitor，但重新打开可能错过启动首行。可用周期日志或业务请求确认 APP。wchisp 后端下 `monitor`/`serial` 固定按 `reset.mode=none` 采集，不执行 `reset.custom_cmd`；需要复位或切换 BOOT 时使用外部操作，脚本仅在日志记录 INFO。
+4. 获准后用 `flash` 写入并校验，或用 `run` 串联构建和功能断言。单独 `verify` 需要目标处于 ISP。省略 `verify.mode` 或使用 `isp`。成功依据为工具退出码和 `Verify OK`，报告记录 `evidence.isp_verify=true`、`native_readback=false`。默认由 wchisp 请求复位，`reset.mode=none` 保持 ISP。同一 COM 口可继续用于 monitor，内置 capture 在 ISP 写入后最多额外等待约 0.5 秒重试打开端口，不重发业务请求。重新打开可能错过启动首行。可用周期日志或业务请求确认 APP。wchisp 后端下 `monitor`/`serial` 固定按 `reset.mode=none` 采集，不执行 `reset.custom_cmd`；需要复位或切换 BOOT 时使用外部操作，脚本仅在日志记录 INFO。
 
 ### 解除代码保护（显式操作）
 
@@ -200,9 +207,11 @@ serial.enabled 可关闭串口。serial.port=auto 仅在唯一串口时生效。
 
 ## 判定
 
-检查 reports/latest.json 指向的 run.json。scope=full 和 full_loop=true 要求构建、写入、校验和至少一项功能验收成功，且整体 PASS。只选部分步骤可以 PASS，但 full_loop=false。测试结论仅覆盖项目实际断言。缺少配置、无硬件、模拟测试、人工验收必须分别说明。
+检查报告目录中 latest.json 指向的 run.json。scope=full 和 full_loop=true 要求构建、写入、校验和至少一项功能验收成功，且整体 PASS。只选部分步骤可以 PASS，但 full_loop=false。测试结论仅覆盖项目实际断言。缺少配置、无硬件、模拟测试、人工验收必须分别说明。
 
-默认运行目录为 `reports/runs/<运行标识>/`，包含 `summary.md`、`run.json` 和步骤日志。`init`、`inspect`、`plan`、`backups` 不产生新运行目录，查看 `latest.json` 时核对操作和时间。调试快照见 `steps.debug.data`。
+默认报告根目录为工程 `.wch-loop/reports/`。旧工程已有 `reports/latest.json` 或 `reports/runs/` 且尚无新报告目录时沿用旧目录。显式 `-ReportsDir` 优先于 `output.reports_dir`，相对报告和备份路径以工程为基准。清理自定义目录时给 `prune.ps1` 传相同的 `-ProjectDir` 和 `-ReportsDir`。
+
+运行目录为报告根目录下的 `runs/<运行标识>/`，包含 `summary.md`、`run.json` 和步骤日志。`plan` 会生成运行报告。`init`、`inspect`、`backups` 不产生新运行目录，查看 `latest.json` 时核对操作和时间。调试快照见 `steps.debug.data`。
 
 | 退出码 | 含义 |
 |---|---|

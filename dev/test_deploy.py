@@ -46,6 +46,15 @@ def exercise(tmp, archive=None):
     dest = data / "skill" if archive else src
     assert all((p / "wch-closed-loop").samefile(dest) for p in agents)
     assert not (dest / "scripts/scripts").exists()
+    # Validate link resolution without ever writing into the installed copy.
+    env["TEST_LINK"] = str(agents[0] / "wch-closed-loop")
+    env["TEST_DEST"] = str(dest)
+    guard = r"""
+. "$env:TEST_LINK\scripts\lib\common.ps1"
+try { Get-ProjectOutput $env:TEST_DEST '.wch-loop\reports'; exit 1 }
+catch { if ($_.Exception.Message -notmatch 'Output inside Skill') { throw }; exit 0 }
+"""
+    subprocess.run(shell + ["-Command", guard], env=env, check=True, timeout=15)
     if archive:
         (dest / "scripts/lib/common.ps1").write_text("stale")
         call("scripts/update.ps1", "-FromZip", str(archive), "-SkipDoctor")

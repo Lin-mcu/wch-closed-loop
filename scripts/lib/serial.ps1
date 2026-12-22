@@ -50,6 +50,10 @@ elseif ($Action -eq 'serial' -and !$doSerial) {
                 $budget += if ($request.timeout_ms) { $request.timeout_ms / 1000.0 } else { $seconds }
             }
             $settings = $profile.serial | Select-Object * -ExcludeProperty trigger,check_ocd
+            if ($isIsp -and $doFlash -and $port -eq $ispPort) {
+                $settings | Add-Member NoteProperty isp_handoff $true -Force
+                Log 'Reopening ISP UART for APP capture. Early output may precede capture.'
+            }
             if ($deferOcd) {
                 $guard = 'init; halt; if {[wch_loop_probe] ne {' + $probeInfo.identity + '}} {error {target changed}}; reset run; echo WCH_LOOP_DONE; shutdown'
                 $settings | Add-Member NoteProperty trigger @($openocd.path,'-f',$boardConfig,'-c',$guard)

@@ -17,6 +17,7 @@ function Find-Make {}
 function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
     if ($Arguments[0] -like '*isp_wait.py') {
         if ($Arguments[1] -ne 'COM171') { throw 'Wrong ISP port' }
+        if ($env:ISP_TIMEOUT -and $Arguments[3] -like '*power_on.ready') { return @{code=2;text='No ISP handshake'} }
         return @{code=0;text='7017'}
     }
     if ($Exe -like '*fake-isp.exe') {
@@ -30,6 +31,8 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
             return @{code=0;text=$ctext;lines=@($ctext -split [char]10)}
         }
         $text="Chip: CH32TEST[0x7017] (Code Flash: 1KiB)" + [char]10 + "Chip UID: $env:TEST_UID"
+        $text += [char]10 + 'NO_KEY_SERIAL_DOWNLOAD = 1 CFG_ROM_READ=0'
+        if ($Arguments[3] -eq 'flash') { $text += [char]10 + 'set min number of erased sectors to 8; Erased 8 code flash sectors' }
         $cleared = ($env:ISP_CLEARED_FILE -and (Test-Path -LiteralPath $env:ISP_CLEARED_FILE))
         if ($cleared) {
             $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFF'
@@ -97,7 +100,7 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
 
 
 def run(root):
-    scripts = root / "scripts"
+    scripts = root / "skill/scripts"
     shutil.copytree(ROOT / "scripts", scripts)
     common = scripts / "lib/common.ps1"
     common.write_text(common.read_text().replace("function Invoke-Exe {", "function Invoke-RealExe {") + MOCK)
@@ -130,7 +133,7 @@ def run(root):
         proc = call(action, extra)
         output = proc.stdout.decode("utf-8", "replace")
         assert proc.returncode == code and bool(log.stat().st_size) == write, output
-        report = json.loads((root / "reports/latest.json").read_text())
+        report = json.loads((root / ".wch-loop/reports/latest.json").read_text())
         result = json.loads(Path(report["run_json"]).read_text())
         assert result["exit_code"] == code and report["run_id"] in output, output
         print(action, code, result["scope"], result["fatal_error"], flush=True)
@@ -155,6 +158,19 @@ def run(root):
     assert isp["full_loop"] and isp["evidence"]["isp_verify"] and not isp["evidence"]["native_readback"]
     assert isp["backup"]["source"] == "existing"
     assert isp["tools"]["wchisp"]["source"] == "profile"
+    entry = isp["evidence"]["isp_entry"]
+    assert entry["handshake"] and entry["physical_boot"] == "unconfirmed"
+    assert entry["layout"]["erased_sectors"] == 8 and entry["layout"]["minimum_sectors"] == 8
+    flags = isp["steps"]["probe"]["data"]["flags"]
+    assert flags["no_key_download"] == "enabled" and flags["raw"]["CFG_ROM_READ"] == "0"
+    assert flags["read_protection"] == "unknown"
+    profile["wchisp"]["boot_mode"] = "auto"
+    assert check("probe")["evidence"]["isp_entry"]["attempts"] == ["power_on"]
+    env["ISP_TIMEOUT"] = "1"
+    assert check("probe")["evidence"]["isp_entry"]["attempts"] == ["power_on", "manual"]
+    del env["ISP_TIMEOUT"]
+    assert check("probe")["evidence"]["isp_entry"]["attempts"] == ["manual"]
+    profile["wchisp"]["boot_mode"] = "power_on"
     linked = ["-FlashRunId", isp["run_id"]]
     stage = check("test", extra=linked)
     assert stage["staged_acceptance"]["assertions_passed"] and not stage["full_loop"]
@@ -297,11 +313,17 @@ def run(root):
     del profile["flash"]["custom_cmd"],profile["verify"]
     assert check("flash", write=True)["backup"]["source"] == "existing"
     check("verify")
-    last = json.loads((root / "reports/latest.json").read_text())
+    last = json.loads((root / ".wch-loop/reports/latest.json").read_text())
     assert last["full_loop"] is False
-    manifest = next((root / "runtime/backups").glob("*/manifest.json"))
+    manifest = next((root / ".wch-loop/backups").glob("*/manifest.json"))
     saved = json.loads(manifest.read_text())["entries"][0]["file"]
+    legacy = root / "runtime/backups" / manifest.parent.name
+    shutil.copytree(manifest.parent, legacy)
+    legacy_hash = (legacy / "manifest.json").read_bytes()
     (manifest.parent / saved).write_bytes(b"damaged")
+    assert Path(check("flash", write=True)["backup"]["file"]).parent == legacy
+    assert (legacy / "manifest.json").read_bytes() == legacy_hash
+    (legacy / saved).write_bytes(b"damaged")
     assert check("flash", write=True)["backup"]["source"] == "created"
     env["NO_DEVICE"] = "1"
     check("run", 3)
@@ -452,7 +474,9 @@ class Serial:
     struct.pack_into("<6I", elf, 52, 1, 84, 64, 64, 4, 4)
     elf[84:] = b"test"
     (root / "demo.elf").write_bytes(elf)
-    profile["flash"]["images"] = [dict(file="demo.hex"), dict(file="demo.elf")]
+    profile["flash"]["images"] = [dict(file="demo.hex", address=17), dict(file="demo.elf")]
+    assert "Conflicting address" in check("flash", 1)["fatal_error"]
+    profile["flash"]["images"][0]["address"] = "0x10"
     check("flash", write=True)
     assert (root / "mem").read_bytes()[64:68] == b"test"
     profile["tests"].append(dict(type="manual", name="LED"))

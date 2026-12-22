@@ -17,7 +17,8 @@ param(
     [ValidateSet('all','build','check','serial','wlink','openocd','wchisp','base')]
     [string]$Task = 'all',
     [string]$ProfilePath,
-    [ValidateSet('power_on','manual','ready')][string]$BootMode,
+    [string]$ProjectDir,
+    [ValidateSet('power_on','manual','ready','auto')][string]$BootMode,
     [string]$IspZipUrl,
     [switch]$Fix,
     [switch]$Hardware,
@@ -31,10 +32,14 @@ param(
 Initialize-Utf8Console
 . (Join-Path $PSScriptRoot 'lib\isp_tool.ps1')
 $ispSettings=$null
+if ($ProjectDir) { $projectDirFull=(Resolve-Path -LiteralPath $ProjectDir -ErrorAction Stop).Path }
 if ($Task -eq 'wchisp' -and $ProfilePath) {
     if (!(Test-Path -LiteralPath $ProfilePath -PathType Leaf)) { throw "Missing profile: $ProfilePath" }
     $profile=Read-JsonFile $ProfilePath
-    $projectDirFull=Split-Path -Parent (Resolve-Path -LiteralPath $ProfilePath).Path
+    if (!$ProjectDir) {
+        $projectDirFull=Split-Path -Parent (Resolve-Path -LiteralPath $ProfilePath).Path
+        if ((Split-Path -Leaf $projectDirFull) -eq '.wch-loop') { $projectDirFull=Split-Path -Parent $projectDirFull }
+    }
     . (Join-Path $PSScriptRoot 'lib\runtime.ps1')
     Import-LocalSettings
     $ispSettings=$profile.wchisp
@@ -407,7 +412,11 @@ $report = [ordered]@{
 }
 
 $reportPath = $JsonPath
-if (-not $reportPath) { $reportPath = Join-Path $dataRoot 'reports\env_report.json' }
+if ($ProjectDir -or ($Task -eq 'wchisp' -and $ProfilePath)) {
+    if (!$reportPath) { $reportPath = Join-Path (Get-ReportsRoot $projectDirFull '') 'env_report.json' }
+    $reportPath = Get-ProjectOutput $projectDirFull $reportPath
+} elseif (!$reportPath) { $reportPath = Get-ProjectOutput $dataRoot 'reports\env_report.json' }
+else { $reportPath = Get-ProjectOutput (Get-Location).Path $reportPath }
 try {
     Write-JsonFile $reportPath $report
 } catch {

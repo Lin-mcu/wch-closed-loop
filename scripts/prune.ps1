@@ -18,19 +18,14 @@ param(
 Initialize-Utf8Console
 
 if ($Keep -lt 1) { Write-Host 'ERROR: -Keep must be >= 1'; exit 2 }
-if ($ReportsDir) {
-    $root = $ReportsDir
-} elseif ($ProjectDir) {
-    $root = Join-Path $ProjectDir 'reports'
-} else {
-    $root = Join-Path (Get-Location).Path 'reports'
-}
-$runsDir = Join-Path $root 'runs'
+if (!$ProjectDir) { $ProjectDir = (Get-Location).Path }
+$root = Get-ReportsRoot (Resolve-Path -LiteralPath $ProjectDir -ErrorAction Stop).Path $ReportsDir
+$runsDir = Get-ProjectOutput $root 'runs'
 if (-not (Test-Path -LiteralPath $runsDir)) {
     Write-Host ("no runs directory: " + $runsDir)
     exit 0
 }
-$runs = @(Get-ChildItem -LiteralPath $runsDir -Directory | Sort-Object Name)
+$runs = @(Get-ChildItem -LiteralPath $runsDir -Directory | Where-Object { !$_.LinkType -and $_.Name -match '^\d{8}_\d{6}_[a-f0-9]{6}$' } | Sort-Object Name)
 if ($runs.Count -le $Keep) {
     Write-Host ("runs: " + $runs.Count + " (keep " + $Keep + "): nothing to prune under " + $runsDir)
     exit 0
@@ -43,5 +38,5 @@ foreach ($d in $remove) {
         Write-Host ("removed " + $d.Name)
     }
 }
-Write-Host ("kept " + $Keep + " newest run(s) under " + $runsDir + " ; backups under the data root are never pruned")
+Write-Host ("kept " + $Keep + " newest run(s) under " + $runsDir + " ; backups are never pruned")
 exit 0

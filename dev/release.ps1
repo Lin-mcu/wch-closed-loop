@@ -35,7 +35,7 @@ $stage = Join-Path $stageRoot $name
 if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-$excludeTop = @('.git', 'dev', 'dist', 'runtime', 'reports', 'backups', 'offline', 'obj', '__pycache__')
+$excludeTop = @('.git','.wch-loop', 'dev', 'dist', 'runtime', 'reports', 'backups', 'offline', 'obj', '__pycache__')
 $excludePattern = '\.local\.json$|\.zip$|\.bundle$|\.log$'
 Get-ChildItem -LiteralPath $repo -Force | ForEach-Object {
     $n = $_.Name

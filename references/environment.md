@@ -21,7 +21,7 @@
 | 串口 | target | `pyserial list_ports`（打印 COM 号、描述、VID:PID；CH340 为 `1A86:7523`） | — |
 | 芯片/UID | target（仅 `-Hardware`） | `wlink status` 解析 `Attached chip:`、`Chip ESIG: FlashSize(NKB) UID(...)`、`Flash protected:`；**无论成功失败最后都执行 `wlink reset quit`** | — |
 
-运行数据目录：`WCH_LOOP_DATA`（默认 `%LOCALAPPDATA%\wch-closed-loop`），包含 `skill\`（安装目录，若不是 clone 就地使用）、`runtime\`（含 `toolchain\`、`wchisp\nightly-20261115\` 等）、`backups\`、`install_log\`、`reports\env_report.json`、`offline\`（可放离线 GCC/wchisp 压缩包）。
+运行数据目录：`WCH_LOOP_DATA`（默认 `%LOCALAPPDATA%\wch-closed-loop`），包含 `skill\`（安装目录，若不是 clone 就地使用）、`runtime\`（含 `toolchain\`、`wchisp\nightly-20261115\` 等）、`backups\`（旧备份，只读兼容）、`install_log\`、`reports\env_report.json`（独立主机检查，指定 `-ProjectDir` 时写入工程报告目录）、`offline\`（可放离线 GCC/wchisp 压缩包）。
 
 ## doctor 退出码与模式
 

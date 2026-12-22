@@ -20,7 +20,9 @@ class IspWaitTest(unittest.TestCase):
         sent = []
         uart = type("Fake", (), {"write": staticmethod(sent.append),
                                  "read": lambda self, n: next(frames)})()
-        self.assertEqual(wait(uart, 1), "8216")
+        ready = []
+        self.assertEqual(wait(uart, 1, ready=lambda: ready.append(len(sent))), "8216")
+        self.assertEqual(ready, [1])
         self.assertEqual(len(sent), 4)
         for frame in sent:
             self.assertEqual(frame[:5], b"\x57\xab\xa1\x12\x00")
@@ -33,6 +35,35 @@ class IspWaitTest(unittest.TestCase):
                                  "read": lambda self, n: next(chunks)})()
         with self.assertRaisesRegex(TimeoutError, "Possible APP output"):
             wait(uart, 3, iter(range(4)).__next__)
+
+    def test_ready_prompt_from_child(self):
+        # Real PowerShell process runner, simulated UART, no serial driver.
+        with tempfile.TemporaryDirectory(prefix="isp wait ") as folder:
+            root = Path(folder)
+            (root / "isp_wait.py").write_bytes(CLI.with_name("isp_wait.py").read_bytes())
+            (root / "serial.py").write_text("""
+import time
+class Serial:
+    def __init__(self, *args, **kwargs): pass
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def reset_input_buffer(self): pass
+    def write(self, data): pass
+    def read(self, size):
+        time.sleep(.2)
+        return bytes.fromhex('55 aa a1 00 02 00 82 16 3b')
+""")
+            command = """
+. '.\\scripts\\lib\\common.ps1'
+function Log($msg) { Write-Host $msg }
+$r = Invoke-Exe (Get-Command python.exe).Source @('isp_wait.py','FAKE','2','ready') 5 'FOLDER' 'FOLDER\\ready' 'PORT READY'
+Write-Host $r.text
+exit $r.code
+""".replace("FOLDER", str(root).replace("'", "''"))
+            proc = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                   "-Command", command], cwd=CLI.parents[1], capture_output=True, timeout=12)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stdout.split(), [b"PORT", b"READY", b"8216"])
 
     def test_timeout(self):
         wait = runpy.run_path(str(CLI.with_name("isp_wait.py")))["wait_isp"]
@@ -47,7 +78,8 @@ class MonitorTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="wch monitor ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.profile = self.root / "wch-loop.profile.json"
+        self.profile = self.root / ".wch-loop/profile.json"
+        self.profile.parent.mkdir()
 
     def invoke(self, *args):
         return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
@@ -62,6 +94,48 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.invoke("init", "-Save").returncode, 0)
         self.assertEqual(json.loads(self.profile.read_text())["build"]["cmd"], "make")
         self.assertEqual(self.invoke("init", "-Save").returncode, 2)
+
+    def test_output_paths(self):
+        self.assertEqual(self.invoke("doctor", "-Task", "base").returncode, 0)
+        self.assertTrue((self.root / ".wch-loop/reports/env_report.json").exists())
+        self.profile.write_text(json.dumps({"monitor": {"cmd": "echo READY"}}))
+        self.assertEqual(self.invoke("monitor", "-ReportsDir", "custom logs").returncode, 0)
+        self.assertTrue((self.root / "custom logs/latest.json").exists())
+        blocked = self.invoke("monitor", "-ReportsDir", CLI.parent)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn(b"Output inside Skill", blocked.stdout)
+
+    def test_serial_handoff(self):
+        root = self.root
+        (root / "serial_capture.py").write_bytes(CLI.with_name("serial_capture.py").read_bytes())
+        (root / "serial.py").write_text("""
+class SerialException(Exception): pass
+class Serial:
+    attempts = 0
+    def __init__(self, *args, **kwargs):
+        Serial.attempts += 1
+        if Serial.attempts == 1: raise SerialException("port busy")
+        self.payload = b'READY'
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    @property
+    def in_waiting(self): return len(self.payload)
+    def read(self, n):
+        out, self.payload = self.payload, b''
+        return out
+""")
+        (root / "settings.json").write_text(json.dumps({
+            "isp_handoff": True, "seconds": .05, "expect": {"contains": "READY"}}))
+        proc = subprocess.run(["python", "serial_capture.py", ".", "FAKE"], cwd=root,
+                              capture_output=True, timeout=5)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads((root / "acceptance.json").read_text())["verdict"], "PASS")
+
+    def test_legacy_outputs(self):
+        (self.root / "reports/runs").mkdir(parents=True)
+        (self.root / "wch-loop.profile.json").write_text(json.dumps({"monitor": {"cmd": "echo READY"}}))
+        self.assertEqual(self.invoke("monitor").returncode, 0)
+        self.assertTrue((self.root / "reports/latest.json").exists())
 
     def network(self, tcp):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
@@ -94,7 +168,7 @@ class MonitorTest(unittest.TestCase):
             try:
                 result = self.invoke("monitor")
                 self.assertEqual(result.returncode, 0, result.stdout)
-                latest = json.loads((self.root / "reports/latest.json").read_text())
+                latest = json.loads((self.root / ".wch-loop/reports/latest.json").read_text())
                 data = json.loads(Path(latest["run_json"]).read_text())
                 self.assertTrue(data["steps"]["monitor"]["data"]["asserted"])
                 self.assertFalse(data["full_loop"])
@@ -142,7 +216,7 @@ class MonitorTest(unittest.TestCase):
         child = subprocess.Popen(["powershell","-NoProfile","-ExecutionPolicy","Bypass","-File",CLI,
                                   "monitor","-ProjectDir",self.root], stdout=subprocess.DEVNULL)
         for _ in range(100):
-            if list(self.root.glob("reports/runs/*/env_report.json")):
+            if list(self.root.glob(".wch-loop/reports/runs/*/env_report.json")):
                 break
             time.sleep(.05)
         second = self.invoke("monitor")

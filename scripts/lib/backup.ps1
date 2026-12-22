@@ -6,12 +6,8 @@ if ($doBackup -and $backupMode -eq 'off') {
     $uidRaw = "$($probeInfo.uid)"
     $validUid = $uidRaw -match '^[0-9a-fA-F_-]+$' -and ($uidRaw -replace '[-_]','') -notmatch '^(0+|f+|.{0,5})$'
     $uidSafe = if ($validUid) { $uidRaw } else { "unknown_${stamp}_$runId" }
-    $backupRoot = if ($profile.backup -and $profile.backup.dir) {
-        $bd = "$($profile.backup.dir)"
-        if (-not [IO.Path]::IsPathRooted($bd)) { $bd = Join-Path $projectDirFull $bd }
-        $bd
-    } else { Join-Path $dataRoot 'backups' }
-    $uidDir = Join-Path $backupRoot $uidSafe
+    $backupRoot = Get-BackupRoot
+    $uidDir = Get-ProjectOutput $backupRoot $uidSafe
     if (-not (Test-Path -LiteralPath $uidDir)) { New-Item -ItemType Directory -Force -Path $uidDir | Out-Null }
     $manifestPath = Join-Path $uidDir 'manifest.json'
     $backupSize = $capacity
@@ -32,7 +28,7 @@ if ($doBackup -and $backupMode -eq 'off') {
             $mf = Read-JsonFile $manifestPath
             if ($mf -and $mf.entries) { $entries = @($mf.entries) }
             foreach ($e in $entries) {
-                if ($null -eq $e) { continue }
+                if ($e.file -notmatch '^[\w.-]+\.bin$') { continue }
                 $ebase = 0
                 try { $ebase = Convert-HexOrIntToInt64 $e.base } catch { continue }
                 $savedModel = $e.chip
@@ -49,8 +45,21 @@ if ($doBackup -and $backupMode -eq 'off') {
             }
         } catch { Log ("WARN: existing manifest is unreadable and will be rebuilt: " + $_.Exception.Message) }
     }
+    if ($existing) { $fp = Join-Path $uidDir "$($existing.file)" }
+    elseif (!$profile.backup.dir -and !$partialBackup -and $validUid -and $backupMode -ne 'always') {
+        # Read legacy manifests only. All new backups stay with this project.
+        $existing = Get-BackupEntries (Join-Path $dataRoot 'backups') | Where-Object {
+            $oldModel = $_.chip
+            if ($isIsp -and $_.backend -eq 'wlink') { $oldModel = $oldModel -replace '\s+\(ChipID:\s*0x[0-9a-f]+\)$','' }
+            $_.valid -and $_.uid -eq $uidRaw -and $oldModel -eq $model -and $_.size -eq $backupSize -and
+                $_.base -and (Convert-HexOrIntToInt64 $_.base) -eq $flashBase
+        } | Select-Object -First 1
+        if ($existing) {
+            $fp = $existing.file
+            $manifestPath = Join-Path (Split-Path -Parent $fp) 'manifest.json'
+        }
+    }
     if ($existing) {
-        $fp = Join-Path $uidDir "$($existing.file)"
         $restoreCmd = if ($backend -ne 'wlink' -or !$profile.chip.wlink_chip -or $deviceArgs.Count -or $partialBackup) { 'Restore manually after checking board identity and range' } else { "& '$($wlink.path)' flash -e -a $flashBaseHex --chip $($profile.chip.wlink_chip) '$fp'" }
         $backupInfo = @{ source = 'existing'; file = $fp; size = $backupSize; sha256 = "$($existing.sha256)"; uid = $uidRaw; manifest = $manifestPath; restore_cmd = $restoreCmd; base = $flashBaseHex }
         Set-Step 'backup' 'PASS' ("existing backup verified: " + $fp + " (UID " + $uidRaw + ", " + $backupSize + " B, sha256 ok)") $false $backupInfo

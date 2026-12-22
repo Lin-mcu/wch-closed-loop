@@ -8,7 +8,7 @@ if ($doBuild) {
     $before = @{}
     $targets = if ($profile.flash.images) { $profile.flash.images.file } else { $profile.build.bin }
     if (!$targets -or ($targets -match '[*?]')) {
-        $prior = Get-ChildItem -LiteralPath $projectDirFull -Recurse -File | Where-Object { $_.Extension -in '.bin','.hex','.elf' -and $_.FullName -notmatch '\\(reports|backups|\.git)\\' }
+        $prior = Get-ChildItem -LiteralPath $projectDirFull -Recurse -File | Where-Object { $_.Extension -in '.bin','.hex','.elf' -and $_.FullName -notmatch '\\(\.wch-loop|reports|backups|\.git)\\' }
     } else {
         $prior = foreach ($path in $targets) {
             if (![IO.Path]::IsPathRooted($path)) { $path = Join-Path $projectDirFull $path }
@@ -33,7 +33,7 @@ if ($doBuild) {
         }
         $profile.build | Add-Member NoteProperty bin $bins[0] -Force
     }
-    $generated = '\\(reports|backups|\.git|\.mrs|obj|build|out|dist|cmake-build-[^\\]+)\\|(?i)\\build_[^\\]+\\'
+    $generated = '\\(\.wch-loop|reports|backups|\.git|\.mrs|obj|build|out|dist|cmake-build-[^\\]+)\\|(?i)\\build_[^\\]+\\'
     $postFiles = @(Get-ChildItem -LiteralPath $projectDirFull -File -Recurse)
     $sources = @($postFiles | Where-Object {
         $_.FullName.Substring($projectDirFull.TrimEnd('\').Length) -notmatch $generated -and (

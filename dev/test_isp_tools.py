@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(root):
+    user = root / "user"
+    root = root / "skill"
+    root.mkdir()
     for name in ("SKILL.md", "AGENTS.md", "VERSION"):
         shutil.copy(ROOT / name, root)
     shutil.copytree(ROOT / "scripts", root / "scripts")
@@ -20,11 +23,13 @@ def run(root):
     digest = hashlib.sha256(payload).hexdigest()
     pin = next(line for line in lib.read_text().splitlines() if line.startswith("$script:IspHash ="))
     lib.write_text(lib.read_text().replace(pin, f"$script:IspHash = '{digest}'"))
-    env = dict(os.environ, WCH_LOOP_DATA=str(root / "user"), PATH=os.environ["SystemRoot"] + r"\System32")
+    env = dict(os.environ, WCH_LOOP_DATA=str(user), PATH=os.environ["SystemRoot"] + r"\System32")
     env.pop("WCHISP_PATH", None)
     env.pop("PSModulePath", None)
     exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    profile = root / "wch-loop.profile.json"
+    project = root.parent / "project"
+    project.mkdir()
+    profile = project / "wch-loop.profile.json"
     profile.write_text(json.dumps({"wchisp": {"boot_mode": "ready"}}))
 
     def check(*args, ok=True):
@@ -36,18 +41,19 @@ def run(root):
         return proc.stdout
 
     assert b"MISSING" in check(ok=False)
+    assert (project / ".wch-loop/reports/env_report.json").is_file()
     offline = root / "offline"
     offline.mkdir()
     binary = offline / "wchisp.exe"
     binary.write_bytes(b"bad")
     fix = ["-Fix", "-OfflineDir", offline]
     assert b"SHA256 mismatch" in check(*fix, ok=False)
-    assert not list((root / "user").rglob("wchisp.exe"))
+    assert not list(user.rglob("wchisp.exe"))
     binary.unlink()
     with zipfile.ZipFile(offline / "wchisp-win-x64.zip", "w") as z:
         z.writestr("tool/wchisp.exe", payload)
     assert b"via runtime" in check(*fix)
-    target, = (root / "user").rglob("wchisp.exe")
+    target, = user.rglob("wchisp.exe")
     stamp = target.stat().st_mtime_ns
     assert b"pyserial" not in check(*fix)
     assert target.stat().st_mtime_ns == stamp
@@ -74,7 +80,7 @@ def run(root):
     binary.write_bytes(payload)
     env["WCHISP_PATH"] = str(binary)
     assert b"via WCHISP_PATH" in check()
-    (root / "wch-loop.local.json").write_text(json.dumps({"wchisp": {"path": str(binary)}}))
+    (project / "wch-loop.local.json").write_text(json.dumps({"wchisp": {"path": str(binary)}}))
     assert b"via profile" in check()
     print("ISP doctor regression passed")
 

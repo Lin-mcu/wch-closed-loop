@@ -56,7 +56,7 @@ function Find-ProfileFile {
     }
     if ($ProjectDir) { [void]$searchDirs.Add($ProjectDir) } else { [void]$searchDirs.Add((Get-Location).Path) }
     foreach ($d in $searchDirs) {
-        foreach ($rel in @('wch-loop.profile.json', 'profile.json', 'docs\wch-loop\wch-loop.profile.json', 'docs\wch-loop\profile.json')) {
+        foreach ($rel in @('.wch-loop\profile.json', 'wch-loop.profile.json', 'profile.json', 'docs\wch-loop\wch-loop.profile.json', 'docs\wch-loop\profile.json')) {
             $p = Join-Path $d $rel
             if (Test-Path -LiteralPath $p -PathType Leaf) { return (Resolve-Path -LiteralPath $p).Path }
         }
@@ -88,7 +88,9 @@ if ($ProjectDir) {
     if (-not (Test-Path -LiteralPath $cand -PathType Container)) { Stop-Usage ("profile.project.dir not found: " + $cand) }
     $projectDirFull = (Resolve-Path -LiteralPath $cand).Path
 } else {
-    $projectDirFull = $profileDir
+    $projectDirFull = if (!$ProfilePath) { (Get-Location).Path }
+        elseif ((Split-Path -Leaf $profileDir) -eq '.wch-loop') { Split-Path -Parent $profileDir }
+        else { $profileDir }
 }
 
 if ($Save -and $Action -ne 'init') { Stop-Usage '-Save applies to init only' }
@@ -101,7 +103,7 @@ if ($Action -eq 'init') {
     if ($bins.Count -eq 1) { $draftBin = [string]$bins[0].Substring($projectDirFull.TrimEnd('\').Length + 1) }
     $draft = [ordered]@{ vendor='wch'; build=[ordered]@{ cmd=$draftCmd; bin=$draftBin } }
     if ($Save) {
-        $dest=Join-Path $projectDirFull 'wch-loop.profile.json'
+        $dest=Get-ProjectOutput $projectDirFull '.wch-loop\profile.json'
         if ($profileFile -or (Test-Path -LiteralPath $dest)) { Stop-Usage 'Existing profile left intact' }
         Write-JsonFile $dest $draft
     }
@@ -173,7 +175,8 @@ if ($isIsp -and ($doProbe -or $preview)) {
     $ispMode = if ($profile.wchisp.boot_mode) { $profile.wchisp.boot_mode } else { 'manual' }
     $ispPort = "$($profile.wchisp.port)"
     $ispId = $null
-    if ($ispMode -notin 'power_on','manual','ready') { Stop-Usage 'Expected wchisp.boot_mode power_on, manual or ready' }
+    if ($ispMode -eq 'power_on' -and $profile.wchisp.no_key -eq $false) { Stop-Usage 'No-key disabled. Use manual BOOT or ready.' }
+    if ($ispMode -notin 'power_on','manual','ready','auto') { Stop-Usage 'Expected wchisp.boot_mode auto, power_on, manual or ready' }
     if ($restore -or $Action -eq 'backup') { Stop-Usage 'wchisp cannot dump or restore Code Flash. Use a readback-capable probe.' }
     if ($doProbe -and $profile.reset.mode -and $profile.reset.mode -notin 'none','auto') { Stop-Usage 'For UART ISP omit reset.mode or use none' }
     if ($Action -eq 'isp-unprotect') {
@@ -225,16 +228,10 @@ if ($restore) {
 if ($Action -eq 'backup' -or $restore) { $backupMode = 'always' }
 
 # outputs
-if ($ReportsDir) {
-    if (-not [IO.Path]::IsPathRooted($ReportsDir)) { $ReportsDir = Join-Path (Get-Location).Path $ReportsDir }
-    $reportsRoot = $ReportsDir
-} elseif ($profile.output -and $profile.output.reports_dir) {
-    $cand = "$($profile.output.reports_dir)"
-    if (-not [IO.Path]::IsPathRooted($cand)) { $cand = Join-Path $projectDirFull $cand }
-    $reportsRoot = $cand
-} else {
-    $reportsRoot = Join-Path $projectDirFull 'reports'
-}
+if (!$ReportsDir) { $ReportsDir = $profile.output.reports_dir }
+$reportsRoot = Get-ReportsRoot $projectDirFull $ReportsDir
+foreach ($child in 'runs','latest.json','build-record.json') { $null = Get-ProjectOutput $reportsRoot $child }
+$env:PYTHONDONTWRITEBYTECODE = '1'
 $stamp = Get-LocalStamp
 $runId = -join (1..6 | ForEach-Object { '{0:x}' -f (Get-Random -Minimum 0 -Maximum 16) })
 $runDir = Join-Path $reportsRoot ("runs\" + $stamp + "_" + $runId)
@@ -358,12 +355,25 @@ try {
         Set-Step 'link_flash' 'INFO' "Prior ISP write $FlashRunId; current device not re-probed" $false @{run_id=$FlashRunId;uid=$priorUid;sha256=$priorHash}
     }
     if ($isIsp -and ($doProbe -or $preview)) {
+        $statePath = Get-ProjectOutput $projectDirFull '.wch-loop\state.json'
+        $lastEntry = ''
+        if ($ispMode -eq 'auto') {
+            try {
+                $previous = Read-JsonFile $statePath
+                if ($previous.port -eq $ispPort -and $previous.model -eq $profile.chip.model -and
+                    (!$profile.chip.uid -or $previous.uid -eq $profile.chip.uid)) { $lastEntry = $previous.prompt_mode }
+            } catch { Log 'Ignoring invalid ISP state.' }
+        }
         $hint = switch ($ispMode) {
+            'auto' {
+                if ($profile.wchisp.no_key -eq $false -or $lastEntry -eq 'manual') { 'Use manual BOOT jumper or key at the wait prompt.' }
+                else { 'Wait for UART readiness. Try power-on without BOOT first. On timeout follow the manual BOOT prompt.' }
+            }
             'power_on' { 'No-key UART ISP must be enabled. Power-cycle at the wait prompt. If unsupported, use manual BOOT jumper mode.' }
             'manual' { 'Before download set BOOT/ISP jumper or hold the board ISP key per manual. Power-cycle at the wait prompt. Restore normal boot after entry.' }
             'ready' { 'Target must already be in ISP. Without no-key support use the BOOT jumper or ISP key before connecting.' }
         }
-        Set-Step 'isp_entry' 'INFO' $hint $false @{port=$ispPort;mode=$ispMode}
+        Set-Step 'isp_entry' 'INFO' $hint $false @{port=$ispPort;mode=$ispMode;attempts=@();handshake=$false;physical_boot='unconfirmed'}
         if ($doFlash -or $preview) {
             $notice = 'UART ISP cannot create a full backup. First use and board changes require a verified full backup from a capable probe.'
             if ($backupMode -eq 'always') { $notice += ' This backend cannot satisfy backup.mode=always.' }
@@ -411,6 +421,19 @@ try {
         Set-Step 'check' 'WARN' $_.Exception.Message
     }
     if ($missingTarget) { Set-Step 'probe' 'UNAVAILABLE' 'No confirmed target profile; no hardware writes' $true }
+    if ($doVerify -and !$restore) {
+        $stage = 'image'
+        if (!$python -and ($artifacts.file -match '\.(hex|elf)$')) { $python = Find-Python }
+        $parts = @(Get-ImageParts)
+        foreach ($part in $parts) {
+            if ("$($part.address)".Trim() -eq '') { throw 'Image outside flash or missing address' }
+            $startAddress = Convert-HexOrIntToInt64 $part.address
+            if ($isIsp -and $null -ne $profile.chip.flash_base -and $startAddress -ne (Convert-HexOrIntToInt64 $profile.chip.flash_base)) {
+                throw 'wchisp writes one image at Code Flash offset zero only'
+            }
+        }
+        if ($isIsp -and $parts.Count -ne 1) { throw 'wchisp writes one image at Code Flash offset zero only' }
+    }
     if ($doProbe -or $preview) {
         if ($doProbe) {
         $stage = 'probe'
@@ -432,6 +455,11 @@ try {
             if ($doFlash -or $doBackup) { Log 'WARN: protection status unknown' } else { Log 'INFO: protection status unknown' }
         }
         Set-Step 'probe' 'PASS' "$backend $model UID $($probeInfo.uid)" $false $probeInfo
+        if ($isIsp -and $steps.isp_entry.data.handshake -and $Action -in 'probe','flash','run','verify') {
+            $entry = $steps.isp_entry.data
+            try { Write-JsonFile $statePath @{port=$ispPort;model=$profile.chip.model;uid=$probeInfo.uid;prompt_mode=$entry.prompt_mode} }
+            catch { Log "Cannot save optional ISP preference: $_" }
+        }
         if ($debugOnly) {
             $stage='debug'
             $debugResetAfter = ($profile.debug -and ($profile.debug.reset_after -is [bool]) -and $profile.debug.reset_after)
@@ -505,7 +533,7 @@ try {
             $flashBaseHex = '0x{0:x8}' -f $flashBase
             if ($doVerify) {
                 if ($doFlash -and $probeInfo.flash_protected -match '^(true|yes|on|1)$') { throw 'Flash protected' }
-                if (!$python -and ($artifacts.file -match '\.(hex|elf)$')) { $python = Find-Python }
+                if ($restore) { $parts = @(Get-ImageParts) }
                 $plan = @(Get-WritePlan)
                 if ($isIsp) { Assert-IspPlan }
                 if ($plan.Count -gt 1 -and $profile.verify.custom_cmd) { throw 'Custom verification requires one image' }

@@ -68,22 +68,34 @@ function Read-FlashChunk($address,$length,$file) {
     return Invoke-Exe $wlink.path ($deviceArgs + @('dump',$address,"$length",'-o',$file)) 180
 }
 
-function Get-WritePlan {
+function Get-ImageParts {
     $parts = @()
     $n = 0
     foreach ($image in $artifacts) {
         $n++
         if ((Get-Sha256 $image.file) -ne $image.sha256) { throw 'Artifact changed after build' }
         if ($image.file -match '\.(hex|elf)$') {
-            if ($null -ne $image.address) { throw 'ELF/HEX addresses come from the image' }
             if (!$python) { throw 'Python 3 required for ELF/HEX extraction' }
             $dest = New-Item -ItemType Directory -Path (Join-Path $runDir "flash\image$n") -ErrorAction Stop
             $r = Invoke-Exe $python.path @((Join-Path $skillRoot 'scripts\image_segments.py'),$image.file,$dest.FullName) 60
             if ($r.code) { throw $r.text }
             $decoded = $r.text | ConvertFrom-Json
+            if ($null -ne $image.address) {
+                if ((Convert-HexOrIntToInt64 $image.address) -ne (Convert-HexOrIntToInt64 @($decoded)[0].address)) {
+                    throw 'Conflicting address: ELF/HEX addresses come from the image'
+                }
+                Log 'Ignoring redundant address matching the first ELF/HEX segment.'
+            }
             foreach ($segment in $decoded) { $parts += $segment }
         } elseif ($image.file -match '\.bin$') { $parts += $image }
         else { throw 'Expected BIN, HEX or ELF' }
+    }
+    return $parts
+}
+
+function Get-WritePlan {
+    foreach ($image in $artifacts) {
+        if ((Get-Sha256 $image.file) -ne $image.sha256) { throw 'Artifact changed after build' }
     }
     $page = [int64]$profile.flash.erase_block_bytes
     $regions = @($profile.flash.preserve | Where-Object { $_ })

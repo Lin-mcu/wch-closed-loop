@@ -89,7 +89,7 @@ function Resolve-ExePath([string]$candidate, [string]$defaultName) {
 }
 
 function Invoke-Exe {
-    param([string]$Exe, [string[]]$Arguments = @(), [int]$TimeoutSec = 0, [string]$WorkingDirectory = '')
+    param([string]$Exe, [string[]]$Arguments = @(), [int]$TimeoutSec = 0, [string]$WorkingDirectory = '', [string]$ReadyFile = '', [string]$Prompt = '')
     $result = @{ code = -1; lines = @(); text = '' }
     if (-not $Exe) { $result.lines = @('exe not specified'); return $result }
     try {
@@ -111,7 +111,13 @@ function Invoke-Exe {
             [void]$p.Start()
             $outTask = $p.StandardOutput.ReadToEndAsync()
             $errTask = $p.StandardError.ReadToEndAsync()
-            if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            if ($ReadyFile) {
+                while ($timer.Elapsed.TotalSeconds -lt $TimeoutSec -and !$p.WaitForExit(25)) {
+                    if ([IO.File]::Exists($ReadyFile)) { Log $Prompt; break }
+                }
+            }
+            if (-not $p.WaitForExit([Math]::Max(0, [int]($TimeoutSec * 1000 - $timer.ElapsedMilliseconds)))) {
                 try { $p.Kill() } catch { }
                 $lines = @('ERROR: timed out after ' + $TimeoutSec + ' s')
                 $result.code = 124; $result.lines = $lines; $result.text = ($lines -join "`n"); return $result
@@ -388,4 +394,44 @@ function Find-OpenOcd([string]$explicitPath) {
     }
     $t = Test-ToolExe $path
     if ($t -and $t.version -match 'Open On-Chip Debugger|OpenOCD') { $t.source = 'detected'; return $t }
+}
+
+# Resolve existing junctions too (e.g. a linked Agent installation).
+function Get-PhysicalPath([string]$path, [int]$depth=0) {
+    if ($depth -gt 12) { throw "Circular link: $path" }
+    $path = [IO.Path]::GetFullPath($path)
+    $tail = ''
+    for ($part=$path; $part; $part=Split-Path -Parent $part) {
+        $item = Get-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.LinkType -in 'Junction','SymbolicLink') {
+            $target = [string]@($item.Target)[0]
+            if (!$target) { throw "Unresolved link: $part" }
+            if (![IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path -Parent $part) $target }
+            return Get-PhysicalPath ($target.TrimEnd('\') + $tail) ($depth+1)
+        }
+        $tail = '\' + (Split-Path -Leaf $part) + $tail
+        if ($part -eq [IO.Path]::GetPathRoot($part)) { break }
+    }
+    return $path.TrimEnd('\')
+}
+
+function Get-ProjectOutput([string]$project, [string]$relative) {
+    $path = if ([IO.Path]::IsPathRooted($relative)) { $relative } else { Join-Path $project $relative }
+    $path = [IO.Path]::GetFullPath($path)
+    if (!$script:PhysicalSkillRoot) { $script:PhysicalSkillRoot = Get-PhysicalPath $script:WchSkillRoot }
+    $actual = (Get-PhysicalPath $path) + '\'
+    if ($actual.StartsWith($script:PhysicalSkillRoot + '\',[StringComparison]::OrdinalIgnoreCase)) {
+        throw "Output inside Skill. Specify -ProjectDir for the firmware project: $path"
+    }
+    return $path
+}
+
+function Get-ReportsRoot([string]$project, [string]$custom) {
+    if (!$custom) {
+        $custom = '.wch-loop\reports'
+        if (!(Test-Path -LiteralPath (Join-Path $project $custom)) -and
+            ((Test-Path -LiteralPath (Join-Path $project 'reports\latest.json')) -or
+             (Test-Path -LiteralPath (Join-Path $project 'reports\runs')))) { $custom = 'reports' }
+    }
+    return Get-ProjectOutput $project $custom
 }

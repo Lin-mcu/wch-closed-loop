@@ -1,6 +1,6 @@
 # 故障排查（references/troubleshooting.md）
 
-按现象查表；每条先看证据文件（`reports\runs\<stamp>_<runid>\` 下对应步骤日志与 `run.json`）。入口为 `scripts\wch-loop.cmd <操作>`（或 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\wch-loop.ps1 <操作>`）；默认 `Restricted` 执行策略下直接运行 `.ps1` 会被拦，改用 `.cmd`。
+按现象查表；每条先看证据文件（`.wch-loop/reports/runs/<stamp>_<runid>/`（旧工程查看命令输出的 reports 路径） 下对应步骤日志与 `run.json`）。入口为 `scripts\wch-loop.cmd <操作>`（或 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\wch-loop.ps1 <操作>`）；默认 `Restricted` 执行策略下直接运行 `.ps1` 会被拦，改用 `.cmd`。
 
 ## 串口相关
 
@@ -52,7 +52,7 @@
 |---|---|---|
 | 进入 `backup` 步骤后 FAIL，未烧录 | dump 某块失败（探针断开/地址越界/读保护）、磁盘不可写、尺寸不对 | 看 `flash\backup.log` 与错误信息；确认 `backup.size_bytes` 或 probe `FlashSize` 是否与实际芯片一致；确认备份目录可写；修复后重跑（未生成完整备份不会烧录） |
 | 想跳过备份 | 空板/首次验证且确认固件无价值 | 在 profile 设 `backup.mode="off"`（需明白会丢失原 Flash 内容）；**不要**手工伪造 manifest |
-| 已有备份但每次重跑还备份 / 找不到旧备份 | manifest 所在 UID 目录不同（换了目录/机器）、UID 变化、sha256 校验不一致 | 默认备份在 `%LOCALAPPDATA%\wch-closed-loop\backups\<UID>\`；换机时把整个 `backups\` 拷贝过去或在 profile 用 `backup.dir` 指定团队共享目录；校验失败说明备份文件被改动/损坏，应重新备份 |
+| 已有备份但每次重跑还备份 / 找不到旧备份 | manifest 所在 UID 目录不同（换了目录/机器）、UID 变化、sha256 校验不一致 | 默认备份在工程 `.wch-loop/backups/<UID>/`，仍可识别旧公共目录；换机时把整个 `backups\` 拷贝过去或在 profile 用 `backup.dir` 指定团队共享目录；校验失败说明备份文件被改动/损坏，应重新备份 |
 | 恢复原固件 | 需要回滚到备份内容 | 先 `wch-loop backups` 找到完整且校验有效的备份 ID（区域备份 `ranges.json` 不参与恢复），取得明确授权后执行 `wch-loop restore -BackupId <文件名>`：工具会先核对 UID/型号/容量/映射/后端，再新建整片备份，然后整片恢复并强制回读。禁止未经授权恢复；也可按 manifest 的 `restore_cmd` 手工恢复，执行前核对 sha256 与 UID。1.3.0 增加按 `flash.preserve` 分段恢复（仅 OpenOCD）与 `restore -Full`（覆盖保护区，需明确授权），但均只做过离线模拟，尚未实板执行 |
 
 ## 环境 / 工具链（doctor）

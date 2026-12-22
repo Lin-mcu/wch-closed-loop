@@ -8,10 +8,44 @@ function Start-IspEntry {
     $seconds = if ($null -ne $profile.wchisp.timeout_s) { [int]$profile.wchisp.timeout_s } else { 30 }
     if ($seconds -lt 1 -or $seconds -gt 3600) { throw 'Expected wchisp.timeout_s 1..3600' }
     if (!$python) { throw 'UART ISP waiting needs Python and pyserial' }
-    Log "Waiting on $ispPort for $seconds seconds. Power-cycle target now, keep USB UART connected."
-    $r = Invoke-Exe $python.path @((Join-Path $PSScriptRoot '..\isp_wait.py'),$ispPort,"$seconds") ($seconds+10)
-    if ($r.code -or $r.text.Trim() -notmatch '^[0-9a-f]{4}$') { throw "ISP handshake failed: $($r.text)" }
-    return $r.text.Trim()
+    $modes = @($ispMode)
+    if ($ispMode -eq 'auto') {
+        $modes = @('power_on','manual')
+        if ($profile.wchisp.no_key -eq $false -or $lastEntry -eq 'manual') { $modes = @('manual') }
+    }
+    foreach ($mode in $modes) {
+        $steps.isp_entry.data.attempts += $mode
+        $signal = Join-Path $runDir "flash\$mode.ready"
+        $instruction = if ($mode -eq 'manual') { 'Use BOOT/ISP per board manual and power-cycle now.' }
+                       else { 'Power-cycle now without pressing BOOT. Keep USB UART connected.' }
+        $r = Invoke-Exe $python.path @((Join-Path $PSScriptRoot '..\isp_wait.py'),$ispPort,"$seconds",$signal) ($seconds+10) $projectDirFull $signal "Waiting on $ispPort for $seconds seconds. $instruction"
+        if (!$r.code -and $r.text.Trim() -match '^[0-9a-f]{4}$') {
+            $steps.isp_entry.data.handshake = $true
+            $steps.isp_entry.data.prompt_mode = $mode
+            return $r.text.Trim()
+        }
+        if ($r.code -eq 2 -and $mode -ne $modes[-1] -and $r.text -match 'No ISP handshake|Possible APP output') {
+            Log "No handshake. Check UART wiring and settings. Retrying with manual BOOT. $($r.text)"
+            continue
+        }
+        throw "ISP handshake failed: $($r.text)"
+    }
+}
+
+function Get-IspFlags([string]$text) {
+    $flags = @{read_protection='unknown';write_protection='unknown';debug_access='unknown';no_key_download='unknown';isp_access='identified';raw=@{}}
+    foreach ($m in [regex]::Matches($text,'(?i)\b(CFG_DEBUG_EN|CFG_ROM_READ|CFG_BOOT_EN|NO_KEY_SERIAL_DOWNLOAD)\s*[:=]\s*(0x[0-9a-f]+|\d+|true|false)\b')) {
+        $flags.raw[$m.Groups[1].Value] = $m.Groups[2].Value
+    }
+    if ($flags.raw.NO_KEY_SERIAL_DOWNLOAD -match '^(1|true|0x0*1)$') { $flags.no_key_download='enabled' }
+    if ($flags.raw.NO_KEY_SERIAL_DOWNLOAD -match '^(0|false|0x0+)$') { $flags.no_key_download='disabled' }
+    foreach ($key in 'read','write') {
+        if ($text -match "\b$key protection:\s*(enabled|disabled|true|false)\b") {
+            $flags["$($key)_protection"] = if ($Matches[1] -in 'enabled','true') { 'enabled' } else { 'disabled' }
+        }
+    }
+    if ($text -match '\bDebug access:\s*(enabled|disabled)\b') { $flags.debug_access=$Matches[1] }
+    return $flags
 }
 
 function Get-IspTarget {
@@ -42,13 +76,16 @@ function Get-IspTarget {
             $protection = 'protected'
         } else {
             $protection = 'unprotected'
-            if ($r.text -match '(?m)^\s*WRP:\s*0x([0-9a-fA-F]{8})\s*$' -or
-                $r.text -match 'WRP register:\s*([0-9a-fA-F]{8})') {
-                if ($Matches[1] -notmatch '^[fF]{8}$') { $protection = 'write_protected' }
-            }
         }
     }
-    return @{chip_line=$name;chipid="0x$id";uid=$uid;capacity=$size;protection=$protection;
+    $flags = Get-IspFlags $r.text
+    if ($r.text -match '(?m)^\s*WRP:\s*0x([0-9a-f]{8})\s*$|WRP register:\s*([0-9a-f]{8})') {
+        $flags.raw.WRP = "$($Matches[1])$($Matches[2])"
+        if ($flags.raw.WRP -notmatch '^f{8}$') { $flags.write_protection='enabled' }
+    }
+    if ($flags.write_protection -eq 'enabled' -and $protection -ne 'protected') { $protection='write_protected' }
+    if ($flags.read_protection -eq 'enabled' -and $protection -in 'unknown','unprotected') { $protection='read_protected' }
+    return @{flags=$flags;chip_line=$name;chipid="0x$id";uid=$uid;capacity=$size;protection=$protection;
         identity="$name/$id/$uid/$size";log=$r.lines;port=$ispPort;entry=$ispMode}
 }
 
@@ -60,6 +97,8 @@ function Assert-IspPlan {
     if ($profile.verify.mode -and $profile.verify.mode -ne 'isp') { throw 'wchisp supports ISP verify only; omit verify.mode or select isp' }
     $padded = [Math]::Ceiling($plan[0].bytes / 1024.0) * 1024
     if ($flashBase + $padded -gt $flashLimit) { throw 'ISP padded image exceeds configured window' }
+    $steps.isp_entry.data.layout = @{base=$flashBaseHex;image_bytes=$plan[0].bytes;padded_bytes=$padded;erase_requested=[bool]($erase -and ($doFlash -or $preview));erase_range='unknown'}
+    Log "ISP image at $flashBaseHex, $($plan[0].bytes) bytes, padded plan $padded bytes. Padding does not bound erase."
     if ($erase -and ($doFlash -or $preview)) {
         if ($configured -and $configured -lt $capacity) { throw 'Cannot guarantee partial erase with wchisp' }
         Log 'WARNING: wchisp erase may affect ALL Code Flash. Use only for whole application layouts.'
@@ -78,6 +117,14 @@ function Invoke-IspImage([string]$operation) {
     }
     $r=Invoke-Exe $ispExe ($argv + @($part.file)) 600
     Write-Utf8Lines (Join-Path $runDir "flash\$operation.log") $r.lines
+    if ($operation -eq 'flash') {
+        $layout = $steps.isp_entry.data.layout
+        if ($r.text -match 'min number of erased sectors to (\d+)') { $layout.minimum_sectors=[int]$Matches[1] }
+        if ($r.text -match 'Erased\s+(\d+)\s+code flash sectors') {
+            $layout.erased_sectors=[int]$Matches[1]
+            Log "ISP erased $($layout.erased_sectors) sectors. Confirm actual range against board layout."
+        }
+    }
     if ($operation -eq 'flash' -and $r.text -match 'Chip UID:\s*([0-9a-f-]+)' -and $Matches[1] -ne $probeInfo.uid) {
         throw 'UID in write log differs from probe. Inspect device before further use.'
     }

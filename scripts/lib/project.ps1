@@ -1,6 +1,6 @@
 function Get-ProjectHints([string]$root) {
     $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch '\\(\.git|reports|backups|node_modules)\\' })
+        Where-Object { $_.FullName -notmatch '\\(\.wch-loop|\.git|reports|backups|node_modules)\\' })
     $commands = @()
     foreach ($item in 'tools\build.ps1','build.ps1','build.cmd','build.bat','Makefile') {
         if (Test-Path -LiteralPath (Join-Path $root $item) -PathType Leaf) {
@@ -13,6 +13,7 @@ function Get-ProjectHints([string]$root) {
     $hints = @($configs | Where-Object Length -lt 2MB | Select-String -Pattern 'CH[0-9]+[A-Z0-9]+|-march=\S+|-mabi=\S+|ORIGIN\s*=' |
         Select-Object -First 25 | ForEach-Object { "$($_.Path):$($_.LineNumber) $($_.Line.Trim())" })
     return [ordered]@{
+        entry_candidates = @($files | Where-Object Name -match '^main\.(c|cpp|cc)$' | ForEach-Object FullName)
         openocd_candidates = @($files | Where-Object Extension -in '.cfg','.launch' | ForEach-Object FullName)
         test_candidates = @($files | Where-Object Name -match '^test.*\.(ps1|py|cmd|bat)$' | ForEach-Object FullName)
         memory_hints = @(Get-MemoryUsage $files)
@@ -103,11 +104,20 @@ function Get-BuildResources {
 }
 
 function Get-BackupCatalog {
-    $root = if ($profile.backup.dir) { $profile.backup.dir } else { Join-Path $dataRoot 'backups' }
-    if (![IO.Path]::IsPathRooted($root)) { $root = Join-Path $projectDirFull $root }
+    Get-BackupEntries (Get-BackupRoot)
+    if (!$profile.backup.dir) { Get-BackupEntries (Join-Path $dataRoot 'backups') }
+}
+
+function Get-BackupRoot {
+    $dir = if ($profile.backup.dir) { $profile.backup.dir } else { '.wch-loop\backups' }
+    return Get-ProjectOutput $projectDirFull $dir
+}
+
+function Get-BackupEntries($root) {
     if (!(Test-Path -LiteralPath $root)) { return }
     foreach ($dir in Get-ChildItem -LiteralPath $root -Directory) {
-        $manifest = Read-JsonFile (Join-Path $dir.FullName 'manifest.json')
+        try { $manifest = Read-JsonFile (Join-Path $dir.FullName 'manifest.json') }
+        catch { Write-Warning "Skipping unreadable backup manifest in $($dir.FullName)"; continue }
         foreach ($entry in $manifest.entries) {
             if (!$entry.file -or $entry.file -notmatch '^[\w.-]+\.bin$') { continue }
             $file = Join-Path $dir.FullName $entry.file
