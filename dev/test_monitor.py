@@ -50,13 +50,18 @@ class Serial:
     def reset_input_buffer(self): pass
     def write(self, data): pass
     def read(self, size):
-        time.sleep(.2)
+        if not __import__('pathlib').Path('fast').exists():
+            time.sleep(.6)
         return bytes.fromhex('55 aa a1 00 02 00 82 16 3b')
 """)
             command = """
 . '.\\scripts\\lib\\common.ps1'
 function Log($msg) { Write-Host $msg }
-$r = Invoke-Exe (Get-Command python.exe).Source @('isp_wait.py','FAKE','2','ready') 5 'FOLDER' 'FOLDER\\ready' 'PORT READY'
+$ispPromptFile = 'FOLDER\\prompt.json'
+$runDir = 'FOLDER\\20261223_000000_abcdef'
+$ispPort = 'FAKE'
+$Action = 'probe'
+$r = Invoke-Exe (Get-Command python.exe).Source @('isp_wait.py','FAKE','2','ready') 5 'FOLDER' 'FOLDER\\ready' 'PORT READY' -PromptMeta @{timeout_s=2;attempt=1;mode='power_on'}
 Write-Host $r.text
 exit $r.code
 """.replace("FOLDER", str(root).replace("'", "''"))
@@ -64,6 +69,20 @@ exit $r.code
                                    "-Command", command], cwd=CLI.parents[1], capture_output=True, timeout=12)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(proc.stdout.split(), [b"PORT", b"READY", b"8216"])
+
+            prompt = root / "prompt.json"
+            data = json.loads(prompt.read_text())
+            self.assertEqual(data["run_id"], "20261223_000000_abcdef")
+            self.assertEqual(data["status"], "waiting")
+            self.assertEqual(data["port"], "FAKE")
+            (root / "fast").touch()
+            (root / "ready").unlink()
+            prompt.unlink()
+            proc = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                   "-Command", command], cwd=CLI.parents[1], capture_output=True, timeout=12)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stdout.split(), [b"8216"])
+            self.assertFalse(prompt.exists())
 
     def test_timeout(self):
         wait = runpy.run_path(str(CLI.with_name("isp_wait.py")))["wait_isp"]

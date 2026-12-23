@@ -1,6 +1,6 @@
 # wch-closed-loop
 
-V1.5.3 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
+V1.5.5 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
 
 ## 同事首次使用
 
@@ -48,7 +48,7 @@ ZIP 默认复制到 `%LOCALAPPDATA%\wch-closed-loop\skill`。设置 `WCH_LOOP_DA
 
 ## 实测范围
 
-V1.4.2 前期验收在 CH32V208WBU6 上使用手动 BOOT 和 `ready` 模式，完成 ISP 探测、下载和协议校验。恢复 APP 后通过 `-FlashRunId` 关联串口采集及周期断言。测试板未执行整片备份，分阶段结果为 `full_loop=false`。V1.5.0 在 CH584 实板（COM5，UART1 PA8/PA9）上完成手动 BOOT 探测、免按键 `power_on` 握手、单镜像写入、ISP verify、复位和 UART 周期心跳断言（`scope=full`、`full_loop=true`，`backup.mode=off`，保持读保护位）。该次实板验证暴露的 nightly 配置位解析和 CH58x 读保护识别问题已在 V1.5.1 修复并完成离线回归。V1.5.1 已在 CH584 实板复测只读 `probe`（正确报告读保护、flags 和状态型号）及 `flash` 读保护写入阻断（擦除前中止，未执行烧录）。V1.5.2 在 `SKILL.md` 补充需要用户操作时使用 Agent 内交互弹窗提示的工作流，脚本逻辑未变；离线回归通过，并在 CH584 实板上按后台等待 + Agent 内弹窗流程复测只读 `probe` 与读保护触发的写入阻断（未执行烧录）。V1.5.3 仅做离线验证。
+V1.4.2 前期验收在 CH32V208WBU6 上使用手动 BOOT 和 `ready` 模式，完成 ISP 探测、下载和协议校验。恢复 APP 后通过 `-FlashRunId` 关联串口采集及周期断言。测试板未执行整片备份，分阶段结果为 `full_loop=false`。V1.5.0 在 CH584 实板（COM5，UART1 PA8/PA9）上完成手动 BOOT 探测、免按键 `power_on` 握手、单镜像写入、ISP verify、复位和 UART 周期心跳断言（`scope=full`、`full_loop=true`，`backup.mode=off`，保持读保护位）。该次实板验证暴露的 nightly 配置位解析和 CH58x 读保护识别问题已在 V1.5.1 修复并完成离线回归。V1.5.1 已在 CH584 实板复测只读 `probe`（正确报告读保护、flags 和状态型号）及 `flash` 读保护写入阻断（擦除前中止，未执行烧录）。V1.5.2 在 `SKILL.md` 补充需要用户操作时使用 Agent 内交互弹窗提示的工作流，脚本逻辑未变；离线回归通过，并在 CH584 实板上按后台等待 + Agent 内弹窗流程复测只读 `probe` 与读保护触发的写入阻断（未执行烧录）。V1.5.3 完善串口 ISP 分阶段交互、保护冲突识别和报告证据，仅离线验证。V1.5.4 补充 ISP 提示文件与等待脚本、跨字段保护冲突判定、`-IspProbeRunId` 的原始 boot_mode 校验和摘要格式。CH584 已验证提示、只读探测和保护阻断，未执行擦写。V1.5.5 改善提示有效期、快速握手、只读超时重试及关联报告证据，仅做离线验证。
 
 V1.4.0 串口 ISP 使用外部 `wchisp.exe`（不随包分发），等待握手还需 Python 和 pyserial。已在 CH32V208WBU6（COM8，PA9/PA10，CH340）实板验证只读 probe、受保护目标拦截、`isp-unprotect`（使用修复版 nightly wchisp）、解除后 probe、单镜像 flash 和 ISP verify；`wchisp 0.3.0` release 的 `WriteConfig` 缺陷会导致解除保护无效。执行 `scripts\wch-loop.cmd doctor -Task wchisp` 检查依赖。
 

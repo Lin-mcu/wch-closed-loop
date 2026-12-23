@@ -177,11 +177,11 @@ if ($Action -eq 'isp-unprotect' -and !$isIsp) { Stop-Usage 'isp-unprotect requir
 if ($isIsp -and ($doProbe -or $preview)) {
     . (Join-Path $PSScriptRoot 'lib\isp.ps1')
     $ispMode = if ($profile.wchisp.boot_mode) { $profile.wchisp.boot_mode } else { 'manual' }
-    if ($IspProbeRunId) { $ispMode='ready' }
     $ispPort = "$($profile.wchisp.port)"
     $ispId = $null
     if ($ispMode -eq 'power_on' -and $profile.wchisp.no_key -eq $false) { Stop-Usage 'No-key disabled. Use manual BOOT or ready.' }
     if ($ispMode -notin 'power_on','manual','ready','auto') { Stop-Usage 'Expected wchisp.boot_mode auto, power_on, manual or ready' }
+    if ($IspProbeRunId) { $ispMode='ready' }
     if ($restore -or $Action -eq 'backup') { Stop-Usage 'wchisp cannot dump or restore Code Flash. Use a readback-capable probe.' }
     if ($doProbe -and $profile.reset.mode -and $profile.reset.mode -notin 'none','auto') { Stop-Usage 'For UART ISP omit reset.mode or use none' }
     if ($Action -eq 'isp-unprotect') {
@@ -343,6 +343,11 @@ try {
     $stage='lock'
     if ($channel -and $channel -ne 'none' -and $profile.monitor.resource) { Enter-LoopLock "monitor:$($profile.monitor.resource)" }
     Enter-LoopLock "project:$($projectDirFull.TrimEnd('\'))"
+    if ($isIsp -and $doProbe) {
+        try { $ispPromptFile = Get-ProjectOutput $projectDirFull '.wch-loop\temp\isp_prompt.json' }
+        catch { $ispPromptFile = ''; Log "Cannot resolve ISP status path: $_" }
+        Publish-IspStatus 'starting'
+    }
     if ($IspProbeRunId) {
         $stage='link_probe'
         $prior=Read-JsonFile (Join-Path $reportsRoot "runs\$IspProbeRunId\run.json")
@@ -352,10 +357,13 @@ try {
             $prior.steps.probe.status -ne 'PASS' -or !$expectedIsp.identity -or $expectedIsp.port -ne $ispPort) {
             throw 'Expected successful ISP probe for this project and port'
         }
+        $linkedProbe = @{run_id=$IspProbeRunId;uid=$expectedIsp.uid;protection=$expectedIsp.protection;device_reprobed=$false}
         if ($expectedIsp.protection -in 'protected','read_protected','write_protected','conflict') {
-            throw 'Linked probe reports protection or conflict. Resolve and probe again.'
+            $reason = "Linked probe reports protection or conflict ($($expectedIsp.protection)). Resolve and probe again."
+            Set-Step 'link_probe' 'FAIL' $reason $false $linkedProbe
+            throw $reason
         }
-        Set-Step 'link_probe' 'INFO' "Recheck target from $IspProbeRunId without a new power cycle" $false @{run_id=$IspProbeRunId;uid=$expectedIsp.uid}
+        Set-Step 'link_probe' 'INFO' "Recheck target from $IspProbeRunId without a new power cycle" $false $linkedProbe
     }
     if ($FlashRunId) {
         $stage='link_flash'
@@ -465,7 +473,8 @@ try {
         if (($backend -eq 'openocd' -and !$openocd) -or ($backend -eq 'wlink' -and !$wlink)) { throw "$backend unavailable $script:LastToolError" }
         if ($isIsp) {
             $ispId = Start-IspEntry
-            $probeInfo = Get-IspTarget
+            $probeInfo = Get-IspTarget -AfterHandshake:([bool]$ispId)
+            if ($linkedProbe) { $linkedProbe.device_reprobed=$true }
         } else { $probeInfo = Get-TargetIdentity }
         Write-Utf8Lines (Join-Path $runDir 'flash\probe.log') $probeInfo.log
         $model = $probeInfo.chip_line
@@ -684,6 +693,12 @@ finally {
         exit 1
     }
     try { . (Join-Path $PSScriptRoot 'lib\report.ps1') }
-    finally { foreach ($lock in $locks) { $lock.ReleaseMutex(); $lock.Dispose() } }
+    finally {
+        if ($ispPromptFile) {
+            $status = if ($exitCode -eq 0 -and !$fatalError) { 'completed' } else { 'failed' }
+            Publish-IspStatus $status @{exit_code=$exitCode}
+        }
+        foreach ($lock in $locks) { $lock.ReleaseMutex(); $lock.Dispose() }
+    }
     exit $exitCode
 }

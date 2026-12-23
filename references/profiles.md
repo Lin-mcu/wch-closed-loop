@@ -121,15 +121,24 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 | `manual`（默认） | 不支持免按键或能力不明时，按板卡手册提前设置 BOOT 跳线或按住 ISP 键，在等待时上电。进入后按手册恢复正常启动条件。 | 使用相同的识别等待，用户负责启动条件 |
 | `ready` | 板卡已由固件、按键或其他工具进入 ISP，释放 COM 口后再运行。 | 直接调用 wchisp，不发送额外等待帧 |
 
-**需要人工上电时可分两步操作。** 先运行 `probe`，等待本次进程在发送识别首帧后输出 `Waiting on`。有后台能力的 Agent 可使用本次运行目录的 `flash/power_on.ready` 或 `flash/manual.ready`，不要读取上次运行的标记。已结束的命令不再提示上电。每次等待独立计时，交互时可设置 `timeout_s` 为 90–120 秒。需要弹窗时优先显式指定模式，避免 `auto` 切换时仍显示过期提示。
+**需要人工上电时可分两步操作。** 先后台运行 `probe`，从本次命令输出的 `run=` 取得完整 ID。串口打开后立即开始握手。若首帧发出后约 250 毫秒内进程已结束，不再提示上电。可直接观察本次控制台的 `Waiting on`，或使用辅助脚本。
 
-取消后不发起第二步。用户确认完成、目标仍保持 ISP、保护检查符合要求且已有写入授权时，从此次成功的 `probe` 报告取 `run_id`。在原工程、相同报告目录和端口下运行 `flash -IspProbeRunId <run_id>` 或 `run -IspProbeRunId <run_id>`，其他工程参数不变。该选项仅对本次命令使用 `ready`，重新读取型号、芯片 ID、UID、容量和保护状态。身份不符则中止，不自动重新握手。报告 ID 仅用于核对设备，不代表授权。手动解除保护、重启或更换板卡后重新探测。
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\wait_isp_prompt.ps1 -ProjectDir "D:\My Project" -RunId $runId -TimeoutSec 30
+```
+
+- 辅助脚本读取工程 `.wch-loop/temp/isp_prompt.json`。状态依次可能为 starting、waiting、checking、completed 或 failed。仅 waiting 包含操作提示，完成状态不保留上电指令。运行报告保留在原报告目录。
+- 退出码 0 时按 JSON 的 `mode`、`port` 和 `remaining_s` 提示。退出码 3 表示已结束，查看后台结果；2 表示参数错误或未等到有效提示，不推断探测失败。辅助脚本的超时只限制等待提示的时长，`wchisp.timeout_s` 单独控制每次握手，可设置 90–120 秒。
+- 不指定 `-RunId` 时跟随当前活动任务，忽略等待前已结束的记录。若启动失败早于状态文件生成，可用 `-BackgroundPid` 传入本次后台进程号或查看后台退出状态。已知运行 ID 时建议显式传入，避免快速重启时混淆任务。`auto` 模式可在第一次提示后传入同一 ID 与 `-AfterAttempt 1`，仅接收后一轮提示。
+- 只对握手后首次读取 `wchisp info` 的明确超时延迟 250 毫秒重试一次，两次输出保存到 `flash/info-1.log` 和 `flash/info-2.log`。不重试已返回芯片身份的异常、写入前复查、解除后的复查及擦写操作。
+
+取消后不发起第二步。用户确认完成、目标仍保持 ISP、保护检查符合要求且已有写入授权时，从此次成功的 `probe` 报告取 `run_id`。在原工程、相同报告目录和端口下运行 `flash -IspProbeRunId <run_id>` 或 `run -IspProbeRunId <run_id>`，其他工程参数不变。该选项仅对本次命令使用 `ready`，重新读取型号、芯片 ID、UID、容量和保护状态。身份不符则中止，不自动重新握手。报告的 `linked_probe` 保留原探测 ID、UID、保护状态及本次是否重新探测。若关联报告已显示保护或冲突则提前停止，不将历史保护状态当作本次实测。报告 ID 仅用于核对设备，不代表授权。手动解除保护、重启或更换板卡后重新探测。
 
 工程 `.wch-loop/state.json` 记录最近探测的实际型号、端口、UID、启动方式提示、BootLoader 版本及免按键配置。仅在历史型号和 UID 非空、端口相同且符合已配置的型号或匹配表达式或 UID 时，`auto` 才可复用手动提示。指定 UID 时还需一致。历史记录不替代本次身份核验。需要重新试验免按键时显式选择 `power_on`。
 
 `evidence.isp_entry` 区分请求模式、尝试顺序、握手结果及实际按键证据。脚本无法观察物理按键，`physical_boot` 保持 `unconfirmed`。需要验证免按键时，建议使用已有应用的板卡，在获准后用 `probe` 多次冷启动，记录全程未按键、未改变跳线及实际识别结果。不得仅凭配置位、握手成功或工具校验判定免按键通过。
 
-`steps.probe.data.flags` 分开报告读写保护、调试及免按键配置。解析 wchisp 的紧凑键值输出和 nightly 配置位格式（如 `[7:7] CFG_ROM_READ 0x0 (0b0)`），提取 `CFG_*`、`NO_KEY_SERIAL_DOWNLOAD`、`DOWNLOAD_CFG` 及 `WPROTECT`/`USER_CFG` 原值。`CFG_DEBUG_EN=1/0` 映射调试启用/关闭；`NO_KEY_SERIAL_DOWNLOAD=1/0` 映射免按键启用/关闭；`CFG_ROM_READ=0` 表示禁止编程器读出，映射 `read_protection=enabled`，并使整体 `protection=read_protected`，`flash`/`run` 在擦除前中止；`CFG_ROM_READ=1` 映射 `read_protection=disabled`。未识别的状态为 unknown。读写保护或 Code Flash 保护的同类证据矛盾时标记 conflict，保留 probe.log，停止写入与解除保护。识别成功但禁止操作时报告 probe=PASS、protection=BLOCKED，总结果 FAIL，退出码 1。当工具输出扇区数时，`evidence.isp_entry.layout` 记录最小和实际擦除扇区数。无法确定扇区映射时不推算地址。填充后长度不能作为擦除上限。
+`steps.probe.data.flags` 分开报告读写保护、调试及免按键配置。解析 wchisp 的紧凑键值输出和 nightly 配置位格式（如 `[7:7] CFG_ROM_READ 0x0 (0b0)`），提取 `CFG_*`、`NO_KEY_SERIAL_DOWNLOAD`、`DOWNLOAD_CFG` 及 `WPROTECT`/`USER_CFG` 原值。`CFG_DEBUG_EN=1/0` 映射调试启用/关闭；`NO_KEY_SERIAL_DOWNLOAD=1/0` 映射免按键启用/关闭；`CFG_ROM_READ=0` 表示禁止编程器读出，映射 `read_protection=enabled`，并使整体 `protection=read_protected`，`flash`/`run` 在擦除前中止；`CFG_ROM_READ=1` 映射 `read_protection=disabled`。未识别的状态为 unknown。读写保护同类证据矛盾，或 `Code Flash protected` 与 `CFG_ROM_READ`/`read protection` 的读保护语义矛盾时标记 conflict，保留 probe.log，停止写入与解除保护。识别成功但禁止操作时报告 probe=PASS、protection=BLOCKED，总结果 FAIL，退出码 1。当工具输出扇区数时，`evidence.isp_entry.layout` 记录最小和实际擦除扇区数。无法确定扇区映射时不推算地址。填充后长度不能作为擦除上限。
 
 例如部分 CH582/583/584/585 支持上电免按键，可能仅约 40 ms 检测窗口，详见[蓝牙系列接线与启动说明](https://www.cnblogs.com/debugdabiaoge/p/18814305)。确认芯片配置，不能凭型号或空片首次成功推断。无 BOOT 引脚的型号按手册选择软件入口。脚本不会切换供电、配置选项字节或自动解锁。
 

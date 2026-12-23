@@ -1,5 +1,6 @@
 """Windows CLI regression tests. Only the isolated copy gets mock probe functions."""
 import json
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shutil
@@ -14,7 +15,7 @@ function Find-OpenOcd { return @{path='fake-ocd'; version='test'} }
 function Get-ProjectGitInfo { return @{available=$false} }
 function Find-Gcc {}
 function Find-Make {}
-function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
+function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory,$ReadyFile='', $Prompt='', $PromptFile='', $PromptMeta=@{}) {
     if ($Arguments[0] -like '*isp_wait.py') {
         if ($Arguments[1] -ne 'COM171') { throw 'Wrong ISP port' }
         if ($env:ISP_TIMEOUT -and $Arguments[3] -like '*power_on.ready') { return @{code=2;text='No ISP handshake'} }
@@ -22,6 +23,10 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
     }
     if ($Exe -like '*fake-isp.exe') {
         if (($Arguments[0..2] -join ' ') -ne '-s -p COM171') { throw 'Unexpected UART arguments' }
+        if ($env:ISP_RETRY -and $Arguments[3] -eq 'info') {
+            $script:infoCount++
+            if ($script:infoCount -le [int]$env:ISP_RETRY) { return @{code=1;text='Operation timed out';lines=@('Operation timed out')} }
+        }
         if ($env:ISP_BUSY) { return @{code=1;text=$env:ISP_BUSY;lines=@($env:ISP_BUSY)} }
         if ($Arguments[3] -eq 'config' -and $Arguments[4] -eq 'unprotect') {
             [IO.File]::AppendAllText($env:ISP_CMD_LOG, ($Arguments -join ' ') + [char]10)
@@ -52,11 +57,14 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
             return @{code=0;text=$text;lines=@($text -split [char]10)}
         }
         $text="Chip: CH32TEST[0x7017] (Code Flash: 1KiB)" + [char]10 + "Chip UID: $env:TEST_UID"
+        $cleared = ($env:ISP_CLEARED_FILE -and (Test-Path -LiteralPath $env:ISP_CLEARED_FILE))
+        $readCfg = '1'
+        if ($env:ISP_PROTECTED_MODE -in 'read_protected','cross_conflict') { $readCfg = '' }
+        elseif (!$cleared -and ($env:ISP_PROTECTED_MODE -eq 'protected' -or $env:ISP_BLOCK)) { $readCfg = '0' }
         $cfgLine = 'NO_KEY_SERIAL_DOWNLOAD = 1'
-        if ($env:ISP_PROTECTED_MODE -ne 'read_protected') { $cfgLine += ' CFG_ROM_READ=1' }
+        if ($readCfg) { $cfgLine += ' CFG_ROM_READ=' + $readCfg }
         $text += [char]10 + $cfgLine
         if ($Arguments[3] -eq 'flash') { $text += [char]10 + 'set min number of erased sectors to 8; Erased 8 code flash sectors' }
-        $cleared = ($env:ISP_CLEARED_FILE -and (Test-Path -LiteralPath $env:ISP_CLEARED_FILE))
         if ($cleared) {
             $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFF'
         } elseif ($env:ISP_PROTECTED_MODE -eq 'protected' -or $env:ISP_BLOCK) {
@@ -64,7 +72,9 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
         } elseif ($env:ISP_PROTECTED_MODE -eq 'write_protected') {
             $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFE'
         } elseif ($env:ISP_PROTECTED_MODE -eq 'read_protected') {
-            $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'read protection: enabled'
+            $text += [char]10 + 'read protection: enabled'
+        } elseif ($env:ISP_PROTECTED_MODE -eq 'cross_conflict') {
+            $text += [char]10 + 'Code Flash protected: true' + [char]10 + 'read protection: disabled'
         } elseif ($env:ISP_PROTECTED_MODE -ne 'unknown') {
             $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFF'
         }
@@ -200,7 +210,18 @@ def run(root):
     assert check("probe")["evidence"]["isp_entry"]["attempts"] == ["manual"]
     profile["wchisp"]["boot_mode"] = "power_on"
     assert not isp["evidence"]["app_output_matched"]
+    env["ISP_RETRY"] = "1"
     probe = check("probe")
+    assert probe["evidence"]["isp_entry"]["info_retried"]
+    assert all((Path(probe["run_dir"]) / f"flash/info-{i}.log").exists() for i in (1, 2))
+    event = json.loads((root / ".wch-loop/temp/isp_prompt.json").read_text())
+    assert event["status"] == "completed" and event["run_id"] == probe["run_id"] and "message" not in event
+    env["ISP_RETRY"] = "2"
+    assert "timed out" in check("probe", 1)["fatal_error"]
+    assert json.loads((root / ".wch-loop/temp/isp_prompt.json").read_text())["status"] == "failed"
+    env["ISP_RETRY"] = "1"
+    assert "timed out" in check("flash", 1, extra=["-IspProbeRunId", probe["run_id"]])["fatal_error"]
+    del env["ISP_RETRY"]
     resume = ["-IspProbeRunId", probe["run_id"]]
     assert check("flash", write=True, extra=resume)["evidence"]["isp_entry"]["attempts"] == []
     env["TEST_UID"] = "ab-cd-56-78"
@@ -212,6 +233,15 @@ def run(root):
         blocked = check("flash", 1)
         assert blocked["protection"] == "conflict" and blocked["steps"]["protection"]["status"] == "BLOCKED", blocked
     del env["ISP_EXTRA"]
+    env["ISP_PROTECTED_MODE"] = "cross_conflict"
+    blocked = check("flash", 1)
+    assert blocked["protection"] == "conflict" and blocked["steps"]["protection"]["status"] == "BLOCKED", blocked
+    del env["ISP_PROTECTED_MODE"]
+    saved_mode = profile["wchisp"]["boot_mode"]
+    profile["wchisp"]["boot_mode"] = "bogus"
+    bad = call("flash", ["-IspProbeRunId", probe["run_id"]])
+    assert bad.returncode == 2 and b"Expected wchisp.boot_mode" in bad.stdout, bad.stdout
+    profile["wchisp"]["boot_mode"] = saved_mode
     profile["monitor"] = dict(cmd="echo HEARTBEAT", expect_regex="HEARTBEAT")
     heartbeat = check("run", write=True)
     assert heartbeat["evidence"]["app_output_matched"] and "APP output matched" in heartbeat["device_state"]
@@ -338,6 +368,8 @@ def run(root):
     nf = nightly["steps"]["probe"]["data"]["flags"]
     linked_block = check("flash", 1, extra=["-IspProbeRunId", nightly["run_id"]])
     assert "Linked probe reports protection" in linked_block["fatal_error"]
+    assert linked_block["linked_probe"]["protection"] == "read_protected"
+    assert linked_block["linked_probe"]["device_reprobed"] is False
     assert nf["read_protection"] == "enabled"
     assert nf["debug_access"] == "disabled"
     assert nf["no_key_download"] == "enabled"
@@ -590,6 +622,35 @@ class Serial:
     assert "older" in check("run", 1)["fatal_error"]
     profile["build"]["cmd"] = "exit /b 1"
     check("run", 1)
+    prompt_dir = root / "prompt-project"
+    (prompt_dir / ".wch-loop/temp").mkdir(parents=True)
+    prompt_path = prompt_dir / ".wch-loop/temp/isp_prompt.json"
+    now = datetime.now(timezone.utc)
+    active = dict(run_id="20261223_000000_abcdef", pid=os.getpid(), status="waiting", attempt=2,
+                  port="COM5", mode="manual", timeout_s=90, message="Waiting on COM5 prompt test",
+                  created_utc=(now-timedelta(seconds=15)).isoformat(), expires_utc=(now+timedelta(seconds=75)).isoformat())
+
+    def wait_status(data, code, *args):
+        prompt_path.write_text(json.dumps(data), encoding="utf-8")
+        proc = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                               scripts / "wait_isp_prompt.ps1", "-ProjectDir", prompt_dir, "-TimeoutSec", "1", *args],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        assert proc.returncode == code, proc.stdout
+        return proc.stdout
+
+    result = json.loads(wait_status(active, 0, "-AfterAttempt", "1"))
+    assert result["attempt"] == 2 and 0 < result["remaining_s"] < 90
+    wait_status(active, 2, "-RunId", "20261223_000000_aaaaaa")
+    wait_status(active, 2, "-AfterAttempt", "2")
+    wait_status(dict(active, expires_utc=now.isoformat()), 2)
+    wait_status(dict(active, status="completed"), 3, "-RunId", active["run_id"])
+    wait_status(dict(active, status="failed"), 3, "-RunId", active["run_id"])
+    empty_dir = root / "prompt-empty"
+    empty_dir.mkdir()
+    miss = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                           scripts / "wait_isp_prompt.ps1", "-ProjectDir", empty_dir, "-TimeoutSec", "1"],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+    assert miss.returncode == 2 and b"No ISP prompt observed" in miss.stdout, miss.stdout
     print("offline regression passed")
 
 

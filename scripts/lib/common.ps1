@@ -88,8 +88,19 @@ function Resolve-ExePath([string]$candidate, [string]$defaultName) {
     return $null
 }
 
+# This advisory file belongs to the project lock holder. Reports remain authoritative.
+function Publish-IspStatus([string]$status, [hashtable]$details=@{}) {
+    if (!$ispPromptFile) { return }
+    try {
+        $record = @{run_id=(Split-Path -Leaf $runDir);port=$ispPort;status=$status;pid=$PID;
+                    created_utc=[DateTime]::UtcNow.ToString('o');action=$Action}
+        foreach ($key in $details.Keys) { $record[$key]=$details[$key] }
+        Write-JsonFile $ispPromptFile $record
+    } catch { Log "Cannot publish ISP status: $_" }
+}
+
 function Invoke-Exe {
-    param([string]$Exe, [string[]]$Arguments = @(), [int]$TimeoutSec = 0, [string]$WorkingDirectory = '', [string]$ReadyFile = '', [string]$Prompt = '')
+    param([string]$Exe, [string[]]$Arguments = @(), [int]$TimeoutSec = 0, [string]$WorkingDirectory = '', [string]$ReadyFile = '', [string]$Prompt = '', [hashtable]$PromptMeta = @{})
     $result = @{ code = -1; lines = @(); text = '' }
     if (-not $Exe) { $result.lines = @('exe not specified'); return $result }
     try {
@@ -114,7 +125,17 @@ function Invoke-Exe {
             $timer = [Diagnostics.Stopwatch]::StartNew()
             if ($ReadyFile) {
                 while ($timer.Elapsed.TotalSeconds -lt $TimeoutSec -and !$p.WaitForExit(25)) {
-                    if ([IO.File]::Exists($ReadyFile)) { Log $Prompt; break }
+                    if ([IO.File]::Exists($ReadyFile)) {
+                        if ($PromptMeta.Count) {
+                            $expires = [IO.File]::GetLastWriteTimeUtc($ReadyFile).AddSeconds($PromptMeta.timeout_s)
+                            if ($p.WaitForExit(250) -or [DateTime]::UtcNow -ge $expires) { break }
+                            $PromptMeta.message = $Prompt
+                            $PromptMeta.expires_utc = $expires.ToString('o')
+                            Publish-IspStatus 'waiting' $PromptMeta
+                        }
+                        Log $Prompt
+                        break
+                    }
                 }
             }
             if (-not $p.WaitForExit([Math]::Max(0, [int]($TimeoutSec * 1000 - $timer.ElapsedMilliseconds)))) {

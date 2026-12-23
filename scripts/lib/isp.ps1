@@ -18,7 +18,8 @@ function Start-IspEntry {
         $signal = Join-Path $runDir "flash\$mode.ready"
         $instruction = if ($mode -eq 'manual') { 'Use BOOT/ISP per board manual and power-cycle now.' }
                        else { 'Power-cycle now without pressing BOOT. Keep USB UART connected.' }
-        $r = Invoke-Exe $python.path @((Join-Path $PSScriptRoot '..\isp_wait.py'),$ispPort,"$seconds",$signal) ($seconds+10) $projectDirFull $signal "Waiting on $ispPort for $seconds seconds. $instruction"
+        $r = Invoke-Exe $python.path @((Join-Path $PSScriptRoot '..\isp_wait.py'),$ispPort,"$seconds",$signal) ($seconds+10) $projectDirFull $signal "Waiting on $ispPort for $seconds seconds. $instruction" -PromptMeta @{mode=$mode;timeout_s=$seconds;attempt=$steps.isp_entry.data.attempts.Count}
+        Publish-IspStatus 'checking'
         if (!$r.code -and $r.text.Trim() -match '^[0-9a-f]{4}$') {
             $steps.isp_entry.data.handshake = $true
             $steps.isp_entry.data.prompt_mode = $mode
@@ -64,8 +65,17 @@ function Get-IspFlags([string]$text) {
     return $flags
 }
 
-function Get-IspTarget {
+function Get-IspTarget([switch]$AfterHandshake) {
     $r = Invoke-Exe $ispExe ($ispArgs + @('info')) 20
+    if ($AfterHandshake -and $r.code -and ($r.code -eq 124 -or $r.text -match 'operation timed out|os error 121\b') -and
+        $r.text -notmatch 'Chip:|Chip UID:|invalid serial header|denied|busy|os error 5\b') {
+        Write-Utf8Lines (Join-Path $runDir 'flash\info-1.log') $r.lines
+        Log 'Initial ISP info timed out after handshake. Retrying info once.'
+        Start-Sleep -Milliseconds 250
+        $r = Invoke-Exe $ispExe ($ispArgs + @('info')) 20
+        Write-Utf8Lines (Join-Path $runDir 'flash\info-2.log') $r.lines
+        $steps.isp_entry.data.info_retried = $true
+    }
     if ($r.text -match 'access is denied|permission denied|os error 5\b|resource busy|port is busy|process cannot access the file|\u62d2\u7edd\u8bbf\u95ee|\u8bbf\u95ee\u88ab\u62d2\u7edd|\u62d2\u7edd\u5b58\u53d6|\u5b58\u53d6\u88ab\u62d2') {
         throw "Cannot open $ispPort. Close ISP Studio or serial monitors using this port and check permissions."
     }
@@ -95,6 +105,8 @@ function Get-IspTarget {
     if ($flags.write_protection -eq 'enabled' -and $protection -ne 'protected') { $protection='write_protected' }
     if ($flags.read_protection -eq 'enabled' -and $protection -in 'unknown','unprotected') { $protection='read_protected' }
     if ('conflict' -in @($flags.read_protection,$flags.write_protection,$flags.code_protection)) { $protection='conflict' }
+    if ($flags.code_protection -in 'enabled','disabled' -and $flags.read_protection -in 'enabled','disabled' -and
+        (($flags.code_protection -eq 'enabled') -xor ($flags.read_protection -eq 'enabled'))) { $protection='conflict' }
     $bootVersion = if ($r.text -match 'BTVER[^:]*:\s*([\d.]+)') { $Matches[1] }
     return @{bootloader=$bootVersion;flags=$flags;chip_line=$name;chipid="0x$id";uid=$uid;capacity=$size;protection=$protection;
         identity="$name/$id/$uid/$size";log=$r.lines;port=$ispPort;entry=$ispMode}

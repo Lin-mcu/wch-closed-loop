@@ -46,6 +46,7 @@ $result = [ordered]@{
     evidence       = @{app_output_matched=[bool]$appOutput;isp_entry=$steps.isp_entry.data;isp_verify=[bool]$steps.verify.data.isp_verify;isp_unprotect=[bool]($steps.Contains('unprotect') -and $steps['unprotect'].status -eq 'PASS');native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
     scope          = $scope
     full_loop      = $complete
+    linked_probe   = $linkedProbe
     staged_acceptance = $(if ($steps.link_flash.data) { @{flash=$steps.link_flash.data;assertions_passed=($functional -and $verdict -eq 'PASS');device_reprobed=$false} })
     backend        = $backend
     run_id         = $stamp + '_' + $runId
@@ -119,11 +120,18 @@ if ($steps.isp_entry) {
     [void]$md.Add("- ISP mode: $($entry.mode), prompts: $($entry.attempts -join ', '), handshake: $($entry.handshake), physical BOOT action: $($entry.physical_boot)")
     if ($entry.layout) { [void]$md.Add("- ISP layout: " + ($entry.layout | ConvertTo-Json -Compress)) }
 }
+if ($linkedProbe) {
+    [void]$md.Add("- Linked probe $IspProbeRunId, prior protection: $($linkedProbe.protection), device re-probed: $($linkedProbe.device_reprobed)")
+}
 if ($result.staged_acceptance) {
     [void]$md.Add("- Linked ISP flash $FlashRunId, prior UID $priorUid, SHA256 $priorHash")
     [void]$md.Add("- Current assertions passed: $($result.staged_acceptance.assertions_passed). Device identity not re-probed.")
 }
-[void]$md.Add("- Protection: $($probeInfo.protection), APP output matched: $appOutput")
+if ($probeInfo -and $probeInfo.protection) {
+    [void]$md.Add("- Protection: $($probeInfo.protection), APP output matched: $appOutput")
+} elseif ($appOutput) {
+    [void]$md.Add("- APP output matched: $appOutput")
+}
 [void]$md.Add("- Device state: $deviceState")
 [void]$md.Add("- ISP verify: $($result.evidence.isp_verify), ISP unprotect: $($result.evidence.isp_unprotect), native readback: $($result.evidence.native_readback), functional assertion: $functional")
 if ($Action -eq 'isp-unprotect') { [void]$md.Add('- WARNING: isp-unprotect is destructive; original firmware may be erased and no backup was possible while protected.') }

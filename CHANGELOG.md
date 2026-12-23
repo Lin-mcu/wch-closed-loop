@@ -2,6 +2,20 @@
 
 格式参考 Keep a Changelog；版本号遵循 SemVer。
 
+## [1.5.5] - 2026-12-23
+
+- ISP 提示关联完整运行 ID、进程、轮次及到期时间。快速握手时省略提示，命令结束后替换等待状态。等待脚本支持按运行 ID 和轮次过滤。
+- 握手后首次只读 info 明确超时时可重试一次，保留两次日志。不自动重试擦写，读保护策略不变。
+- 关联探测报告提前阻断时保留原保护证据及本次是否重新探测。新增离线回归，未操作实板。
+
+## [1.5.4] - 2026-12-23
+
+- 串口 ISP 首帧发送后在工程 `.wch-loop/temp/isp_prompt.json` 写入本次提示（含 `run_id`、端口、模式、超时与 `message`）；新增 `scripts\wait_isp_prompt.ps1 -ProjectDir <工程> -TimeoutSec 30` 供 Agent 在后台启动 `probe` 后确定性等待并读取提示，避免依赖解析后台输出或误读上次运行标记。SKILL.md 与配置说明同步更新。
+- 保护信息跨字段冲突（`Code Flash protected` 与 `CFG_ROM_READ`/`read protection` 语义矛盾）也标记 `protection=conflict`，写入与解除保护均在操作前阻断。
+- `-IspProbeRunId` 先校验 Profile 中原始 `wchisp.boot_mode`，再将本次连接切换为 `ready`，避免无效配置被静默绕过。
+- 报告摘要仅在存在 probe 保护信息时输出 Protection 行；仅有正向输出断言时单独输出 APP output matched。
+- 离线回归补充跨字段保护冲突、无效 boot_mode + IspProbeRunId、wait_isp_prompt 提示读取/超时用例；本版未做实板测试。
+
 ## [1.5.3] - 2026-12-23
 
 - 交互式 ISP 在串口就绪后提示操作。新增可选 `-IspProbeRunId`，在独立的下载阶段核对原工程、端口和设备身份。

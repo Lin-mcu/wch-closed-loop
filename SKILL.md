@@ -42,7 +42,8 @@ $project = 'D:\Project'
 
 优先使用 Agent 的交互提问工具。没有弹窗时用聊天或控制台提示。没有后台能力时先说明步骤，让用户等控制台出现 `Waiting on` 再上电。无人值守且需要人工操作时，报告待处理事项，不替用户确认。
 
-- 交互式 ISP 先说明接线和 BOOT 条件，后台只启动 `probe`。等本次命令输出 `Waiting on` 或本次运行的 `flash/<模式>.ready` 后，才提示端口、按键步骤和剩余时间。已握手或已退出时直接查看结果。可选 90–120 秒超时，`auto` 转手动后更新提示。
+- 交互式 ISP 先说明接线和 BOOT 条件，后台只启动 `probe`。可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\wait_isp_prompt.ps1 -ProjectDir "<工程>" -TimeoutSec 30`，优先加 `-RunId <本次完整运行ID>`。后台进程可见时可加 `-BackgroundPid <进程号>`，也可直接观察本次命令的 `Waiting on`。
+- 只在退出码 0 且状态为 `waiting` 时提示端口、按键步骤和 `remaining_s`。退出码 3 表示命令已结束，2 表示未取得有效提示，均应查看后台结果。不要根据旧文件或单独的 ready 标记弹窗。可为用户预留 90–120 秒。`auto` 转手动时用同一运行 ID 加 `-AfterAttempt 1` 等待下一轮。
 - 弹窗可选“已完成 / 取消”。取消或未确认时停止后续流程，只读等待可终止或自行超时。不要在等待确认时后台启动写入、恢复或解除保护。没有收到取消也不等于确认。
 - 用户完成操作且探测通过后，检查目标和保护状态。若已获写入授权且仍在 ISP，使用 [`-IspProbeRunId`](references/profiles.md#串口-isp) 关联本次探测。已授权且无需人工交互的流程可直接执行原命令。
 - `manual` 验收如实记录用户结果，保留原始 MANUAL。破坏性操作先说明风险并取得明确授权，已有明确且适用的授权不重复询问。超时或失败不自动重试擦写。
