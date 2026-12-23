@@ -32,19 +32,35 @@ function Start-IspEntry {
     }
 }
 
+function Add-IspFlag($flags, $key, $value) {
+    if ($flags[$key] -eq 'unknown') { $flags[$key]=$value }
+    elseif ($flags[$key] -ne $value) { $flags[$key]='conflict' }
+}
+
 function Get-IspFlags([string]$text) {
-    $flags = @{read_protection='unknown';write_protection='unknown';debug_access='unknown';no_key_download='unknown';isp_access='identified';raw=@{}}
-    foreach ($m in [regex]::Matches($text,'(?i)\b(CFG_DEBUG_EN|CFG_ROM_READ|CFG_BOOT_EN|NO_KEY_SERIAL_DOWNLOAD)\s*[:=]\s*(0x[0-9a-f]+|\d+|true|false)\b')) {
-        $flags.raw[$m.Groups[1].Value] = $m.Groups[2].Value
+    $flags = @{read_protection='unknown';write_protection='unknown';debug_access='unknown';no_key_download='unknown';code_protection='unknown';isp_access='identified';raw=@{}}
+    $keys = @{'read protection'='read_protection';'write protection'='write_protection';'debug access'='debug_access';
+        'code flash protected'='code_protection';CFG_ROM_READ='read_protection';CFG_DEBUG_EN='debug_access';NO_KEY_SERIAL_DOWNLOAD='no_key_download'}
+    # Compact pairs and nightly bitfields can coexist. Never resolve disagreement by order.
+    $pattern = '(?i)\b(CFG_[A-Z0-9_]+|NO_KEY_SERIAL_DOWNLOAD|DOWNLOAD_CFG|WPROTECT|USER_CFG|read protection|write protection|debug access|code flash protected)[ \t]*(?:[:=][ \t]*|[ \t]+)(0x[0-9a-f]+|\d+|true|false|enabled|disabled)\b'
+    foreach ($m in [regex]::Matches($text,$pattern)) {
+        $name = $m.Groups[1].Value.ToUpperInvariant()
+        $v = $m.Groups[2].Value
+        if ($name -notmatch ' ') { $flags.raw[$name]=$v }
+        if (!$keys.ContainsKey($name)) { continue }
+        if ($v -match '^(1|true|enabled|0x0*1)$') { $on=$true }
+        elseif ($v -match '^(0|false|disabled|0x0+)$') { $on=$false }
+        else { continue }
+        if ($name -eq 'CFG_ROM_READ') { $on = !$on }
+        $state = if ($on) { 'enabled' } else { 'disabled' }
+        Add-IspFlag $flags $keys[$name] $state
     }
-    if ($flags.raw.NO_KEY_SERIAL_DOWNLOAD -match '^(1|true|0x0*1)$') { $flags.no_key_download='enabled' }
-    if ($flags.raw.NO_KEY_SERIAL_DOWNLOAD -match '^(0|false|0x0+)$') { $flags.no_key_download='disabled' }
-    foreach ($key in 'read','write') {
-        if ($text -match "\b$key protection:\s*(enabled|disabled|true|false)\b") {
-            $flags["$($key)_protection"] = if ($Matches[1] -in 'enabled','true') { 'enabled' } else { 'disabled' }
-        }
+    foreach ($m in [regex]::Matches($text,'(?i)\bWRP(?: register)?:\s*(?:0x)?([0-9a-f]{8})\b')) {
+        $bits=$m.Groups[1].Value
+        if ($flags.raw.WRP -and $flags.raw.WRP -ne $bits) { $flags.write_protection='conflict' }
+        $flags.raw.WRP=$bits
+        if ($bits -notmatch '^f{8}$') { Add-IspFlag $flags 'write_protection' 'enabled' }
     }
-    if ($text -match '\bDebug access:\s*(enabled|disabled)\b') { $flags.debug_access=$Matches[1] }
     return $flags
 }
 
@@ -70,22 +86,17 @@ function Get-IspTarget {
     if (!$size -or $r.text -notmatch 'Chip UID:\s*([0-9a-f-]+)') { throw 'Missing ISP capacity or UID' }
     $uid=$Matches[1]
     if (($uid -replace '-','') -match '^(0+|f+|.{0,5})$') { throw 'Invalid ISP UID' }
-    $protection = 'unknown'
-    if ($r.text -match 'Code Flash protected:\s*(true|false)') {
-        if ($Matches[1] -eq 'true') {
-            $protection = 'protected'
-        } else {
-            $protection = 'unprotected'
-        }
-    }
     $flags = Get-IspFlags $r.text
-    if ($r.text -match '(?m)^\s*WRP:\s*0x([0-9a-f]{8})\s*$|WRP register:\s*([0-9a-f]{8})') {
-        $flags.raw.WRP = "$($Matches[1])$($Matches[2])"
-        if ($flags.raw.WRP -notmatch '^f{8}$') { $flags.write_protection='enabled' }
+    $protection = switch ($flags.code_protection) {
+        'enabled' { 'protected' }
+        'disabled' { 'unprotected' }
+        default { 'unknown' }
     }
     if ($flags.write_protection -eq 'enabled' -and $protection -ne 'protected') { $protection='write_protected' }
     if ($flags.read_protection -eq 'enabled' -and $protection -in 'unknown','unprotected') { $protection='read_protected' }
-    return @{flags=$flags;chip_line=$name;chipid="0x$id";uid=$uid;capacity=$size;protection=$protection;
+    if ('conflict' -in @($flags.read_protection,$flags.write_protection,$flags.code_protection)) { $protection='conflict' }
+    $bootVersion = if ($r.text -match 'BTVER[^:]*:\s*([\d.]+)') { $Matches[1] }
+    return @{bootloader=$bootVersion;flags=$flags;chip_line=$name;chipid="0x$id";uid=$uid;capacity=$size;protection=$protection;
         identity="$name/$id/$uid/$size";log=$r.lines;port=$ispPort;entry=$ispMode}
 }
 
@@ -108,7 +119,7 @@ function Assert-IspPlan {
 function Invoke-IspImage([string]$operation) {
     $part=$plan[0]
     $target=Get-IspTarget
-    if ($target.identity -ne $probeInfo.identity -or $target.protection -in 'protected','read_protected','write_protected') { throw 'ISP target changed or protected' }
+    if ($target.identity -ne $probeInfo.identity -or $target.protection -in 'protected','read_protected','write_protected','conflict') { throw 'ISP target changed or protected' }
     if ((Get-Sha256 $part.file) -ne $part.sha256) { throw 'ISP image changed' }
     $argv=$ispArgs + @($operation)
     if ($operation -eq 'flash') {

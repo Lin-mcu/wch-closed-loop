@@ -23,7 +23,7 @@
 | `debug` FAIL：`No PC/SP value in debug snapshot` | OpenOCD 未输出可捕获的 `WCH_PC`/`WCH_SP` 行（旧版裸 `reg pc` 在 WCH OpenOCD 0.11 启动上下文无 stdout），或板级 cfg/自定义 `wch_loop_snapshot` 破坏命令/连接 | 确认使用修复后的 v1.3（用 `echo "WCH_PC [reg pc]"` / `echo "WCH_SP [reg sp]"`）；看 `debug.log` 是否含这两行及 `WCH_LOOP_DONE`；检查 `openocd.config`/`wch_loop_probe`/连接；失败时报告 `device_state` 应显示 `debug failed; resume/reset run requested` |
 | `debug` 后串口乱码或周期变 1.25 倍 | WCH OpenOCD 在 CH32V208 上 `resume` 后保持 HSI-PLL 120 MHz（实测 115200 乱码而 144000 正常） | 这是 OpenOCD 调试连接的时钟副作用；设置 `debug.reset_after=true`（快照后 `reset run`）或随后执行 `reset` 再抓串口；只读快照 `debug` 仍不算功能通过 |
 | OpenOCD `WARN: protection status unknown` | 板级 cfg 未实现 `wch_loop_protection` 或返回 unknown；属可选钩子，不阻断但无法在写入前识别保护 | 在 board.cfg 按芯片手册实现 `wch_loop_protection`（返回 unprotected/unknown/read_protected/write_protected/protected，示例见 `assets\openocd_probe.tcl`）；只读动作现在只记 INFO |
-| OpenOCD `probe FAIL: Target protected` | `wch_loop_protection` 返回 read_protected/write_protected/protected，脚本在备份/写入前中止（实板验证用临时 cfg 模拟 read_protected） | 先确认芯片真实保护状态并按 WCH 工具流程处理；Skill 不会自动解除保护，也不会绕过该检查 |
+| OpenOCD `protection BLOCKED` | `wch_loop_protection` 返回 read_protected/write_protected/protected，脚本在备份/写入前中止（实板验证用临时 cfg 模拟 read_protected） | 先确认芯片真实保护状态并按 WCH 工具流程处理；Skill 不会自动解除保护，也不会绕过该检查 |
 | `monitor` 类型 serial/sdi 断言不生效或 `asserted=false` | 曾静默忽略 `expect_regex`；v1.3 已归一化为 `expect.regex`，同时给出冲突 regex 会报错 | serial/sdi 用 `expect` 对象（contains/hex/regex/min_bytes/reject_regex）或 `expect_regex` 均可；`assertions` 与实际生效字段一致；改后确认 `steps.serial.data.asserted=true` |
 | `monitor` tcp/udp 失败或日志缺少内容 | host/port 未配置、端口被占/目标未监听；旧版 `monitor.log` 只有字节数 | v1.3 提前校验 tcp 需 host+port、udp 需 port；`monitor.log` 含 `bytes=/peer=` 头与解码文本、`monitor.bin` 保存原始字节；`monitor.stdout.log` 保存工具 stdout；先在本机回环确认再上板 |
 | `monitor` 外部命令超时/挂住 | 未写 `timeout_s` 或命令不会在窗口内退出 | v1.3 `monitor.timeout_s` 默认 30 秒，超时记 FAIL；请让接收命令在采集窗口内退出并按需显式设 timeout_s |
@@ -75,3 +75,11 @@
 - 执行过 `wlink status` / `wlink dump` / `wlink reset run` 之后：`RCC_CFGR0=0x0034040a`（HSI-PLL 120 MHz），`BRR` 仍 `0x341` → 实际 144000 波特，主机 115200 读到乱码；`[LED] t_ms` 的 500 ms 语义在主机侧表现为约 402 ms（1.25×）。
 - 验证方法：乱码状态下把 COM4 开到 144000 读到干净文本；`wlink reset quit` 后再用 115200 读到干净文本且 `cfgr0=0029040a`。
 - 结论：wlink 的 `run` 完整流程在串口验收前通过触发器执行 `wlink reset quit`（capture 写入 `settings.json` 的 trigger；旧内置验证器通过 `--trigger`；两者都在打开串口后触发以保留启动日志）。v1.3 的 OpenOCD `run` + `capture` 默认也先开串口再触发 `reset run`（`serial\reset.log`），旧 `builtin_serial`/`reset.timing=before_capture` 仍在采集前复位。单独 `serial` 默认不复位，profile 设 `reset.mode=wlink_reset_quit` 才会触发。实板还发现 OpenOCD `debug` 的 halt/resume 后 CH32V208 同样会停在 HSI-PLL 120 MHz（COM4 144000 才干净），因此 `debug.reset_after=true` 或随后 `reset` 才能恢复 115200。手工用 `wlink status/dump` 诊断后若直接抓串口，也会看到“乱码”——先 `wlink reset quit` 再抓。
+
+## ISP 下载通过但无应用输出
+
+1. 对照当前构建的入口源码、串口初始化和板卡原理图，确认实际 UART、重映射、TX/RX 及接收器的物理连接。下载端口与应用输出通道可能不同。
+2. 核对时钟、波特率、帧格式、内部环回、BOOT 恢复和复位设置。串口重开可能遗漏首行，可用周期心跳或业务请求验收。
+3. 可用已有网口、无线或其他通道独立采集。需要暂停 CPU 时另获授权。不要仅因无输出就反复擦写、改动引脚或解除保护。
+
+CH584 实测案例中 COM5 收到 UART1 PA8/PA9 的心跳。其他板卡以实际接线和固件为准。

@@ -23,6 +23,13 @@ if ($fatalError -and -not $hasFail -and $problems.Count -eq 0) { [void]$problems
 $functional = @($steps.Keys | Where-Object {
     (($_ -eq 'monitor' -and $steps.monitor.data.asserted) -or ($_ -like 'test_*' -and $steps[$_].data.evidence -eq 'assertion') -or ($_ -eq 'serial' -and ($steps.serial.data.verifier -eq 'builtin_serial' -or $steps.serial.data.asserted))) -and $steps[$_].status -eq 'PASS'
 }).Count -gt 0
+# A byte count, negative filter, or unrelated project test cannot identify APP output.
+$appOutput = ($steps.monitor.status -eq 'PASS' -and $steps.monitor.data.asserted) -or
+    ($steps.serial.status -eq 'PASS' -and $steps.serial.data.asserted -and
+        ($profile.serial.expect.contains -or $profile.serial.expect.regex -or $profile.serial.expect.hex -or
+         @($profile.serial.steps | Where-Object { $_.expect }).Count))
+if ($isIsp -and $appOutput -and $steps.flash.status -eq 'PASS' -and $steps.verify.status -eq 'PASS' -and
+    $steps.reset.status -eq 'INFO' -and !$fatalError) { $deviceState='ISP reset requested, configured APP output matched' }
 $complete = !$profile.flash.custom_cmd -and !$profile.verify.custom_cmd -and $verdict -eq 'PASS' -and $steps.build.status -eq 'PASS' -and $steps.flash.status -eq 'PASS' -and $steps.verify.status -eq 'PASS' -and $functional
 $scope = if ($complete) { 'full' } elseif ($Action -eq 'run') { 'selected' } else { $Action }
 $gitInfo = Get-ProjectGitInfo $projectDirFull
@@ -36,7 +43,7 @@ $result = [ordered]@{
     channel        = $channel
     action         = $Action
     device_state   = $deviceState
-    evidence       = @{isp_entry=$steps.isp_entry.data;isp_verify=[bool]$steps.verify.data.isp_verify;isp_unprotect=[bool]($steps.Contains('unprotect') -and $steps['unprotect'].status -eq 'PASS');native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
+    evidence       = @{app_output_matched=[bool]$appOutput;isp_entry=$steps.isp_entry.data;isp_verify=[bool]$steps.verify.data.isp_verify;isp_unprotect=[bool]($steps.Contains('unprotect') -and $steps['unprotect'].status -eq 'PASS');native_readback=[bool]$steps.verify.data.bytes;function_asserted=$functional;custom_flash=[bool]$profile.flash.custom_cmd}
     scope          = $scope
     full_loop      = $complete
     staged_acceptance = $(if ($steps.link_flash.data) { @{flash=$steps.link_flash.data;assertions_passed=($functional -and $verdict -eq 'PASS');device_reprobed=$false} })
@@ -116,6 +123,7 @@ if ($result.staged_acceptance) {
     [void]$md.Add("- Linked ISP flash $FlashRunId, prior UID $priorUid, SHA256 $priorHash")
     [void]$md.Add("- Current assertions passed: $($result.staged_acceptance.assertions_passed). Device identity not re-probed.")
 }
+[void]$md.Add("- Protection: $($probeInfo.protection), APP output matched: $appOutput")
 [void]$md.Add("- Device state: $deviceState")
 [void]$md.Add("- ISP verify: $($result.evidence.isp_verify), ISP unprotect: $($result.evidence.isp_unprotect), native readback: $($result.evidence.native_readback), functional assertion: $functional")
 if ($Action -eq 'isp-unprotect') { [void]$md.Add('- WARNING: isp-unprotect is destructive; original firmware may be erased and no backup was possible while protected.') }

@@ -1,6 +1,6 @@
 # wch-closed-loop
 
-V1.5.0 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
+V1.5.3 · Windows x64 · 沁恒 RISC-V MCU。可直接运行，也可由能执行本地命令的 Agent 调用。默认 wlink，可选 OpenOCD 或[串口 ISP](references/profiles.md#串口-isp)。型号支持取决于工具、探针和工程配置。
 
 ## 同事首次使用
 
@@ -30,11 +30,11 @@ ZIP 默认复制到 `%LOCALAPPDATA%\wch-closed-loop\skill`。设置 `WCH_LOOP_DA
 ## 调试口和串口 ISP 怎么选
 
 - 日常开发、反复下载、备份和调试优先用 [WCH-Link](https://www.wch.cn/products/wch-link)。沁恒 RISC-V 使用相应的单线或双线调试接口，ARM SWD 是另一种接口。探针接好后通常无需切换 BOOT 或反复断电。
-- 设备只引出 UART，且已有可核验的整片备份时，ISP 接线更方便。支持免按键的板卡通常还需重新上电，其他板卡可能需要手动设置跳线。先看[入口选择及配置示例](references/profiles.md#串口-isp)。
+- 设备只引出 UART，且已有可核验的整片备份时，ISP 接线更方便。支持免按键的板卡通常还需重新上电，其他板卡可能需要手动设置跳线。先看[入口选择及配置示例](references/profiles.md#串口-isp)。需要人工上电时先用 `probe` 等待串口就绪，再由 Agent 弹窗或文字提示。取消后不进入写入阶段。已授权且无需人工操作时沿用原命令。
 
 ## 解除代码保护
 
-默认写入流程不会自动解除代码保护。仅在用户明确授权后单独执行 `.\scripts\wch-loop.cmd isp-unprotect -ProjectDir <工程> -ConfirmUnprotect`；先核对型号、UID、BootLoader、保护状态（RDPR/WRP），调用 `wchisp config unprotect` 后重新读取并确认 `unprotected`。保护状态下无法备份，解除保护可能擦除原固件；日志和报告单独生成，操作本身不烧录，成功后仍需重新 probe 并再次授权才可烧录。必须使用包含 `WriteConfig` 修复的 wchisp 构建：`0.3.0` release 会显示成功但实际未解除，Skill 会通过重新 `info` 判定 FAIL；已实测 `nightly`（2026-11-15）。`isp-unprotect` 默认拒绝未命中受测哈希的外部构建，确需其他已核对构建时显式设置 `wchisp.allow_untested=true`。
+默认写入流程不会自动解除代码保护。仅在用户明确授权后单独执行 `.\scripts\wch-loop.cmd isp-unprotect -ProjectDir <工程> -ConfirmUnprotect`；先核对型号、UID、BootLoader、保护状态（RDPR/WRP），调用 `wchisp config unprotect` 后重新读取并确认 `unprotected`。保护状态下无法备份，解除保护可能擦除原固件；日志和报告单独生成，操作本身不烧录，成功后仍需重新 probe 并再次授权才可烧录。必须使用包含 `WriteConfig` 修复的 wchisp 构建：`0.3.0` release 会显示成功但实际未解除，Skill 会通过重新 `info` 判定 FAIL；已实测 `nightly`（2026-11-15）。`isp-unprotect` 默认拒绝未命中受测哈希的外部构建，确需其他已核对构建时显式设置 `wchisp.allow_untested=true`。CH5x（含 CH58x）的读保护位 `CFG_ROM_READ` 位于 `USER_CFG`，`wchisp config unprotect` 使用其他系列寄存器布局，本版会在调用工具前明确拒绝，不执行解除。
 
 ## 串口 ISP 环境
 
@@ -48,7 +48,7 @@ ZIP 默认复制到 `%LOCALAPPDATA%\wch-closed-loop\skill`。设置 `WCH_LOOP_DA
 
 ## 实测范围
 
-V1.4.2 前期验收在 CH32V208WBU6 上使用手动 BOOT 和 `ready` 模式，完成 ISP 探测、下载和协议校验。恢复 APP 后通过 `-FlashRunId` 关联串口采集及周期断言。测试板未执行整片备份，分阶段结果为 `full_loop=false`。免按键握手尚待实板验证。CH584M 的 V1.4.2 测试报告记录了按住 S3 上电，验证了手动 ISP 写入与协议校验。V1.5.0 新增路径仅做离线验证。
+V1.4.2 前期验收在 CH32V208WBU6 上使用手动 BOOT 和 `ready` 模式，完成 ISP 探测、下载和协议校验。恢复 APP 后通过 `-FlashRunId` 关联串口采集及周期断言。测试板未执行整片备份，分阶段结果为 `full_loop=false`。V1.5.0 在 CH584 实板（COM5，UART1 PA8/PA9）上完成手动 BOOT 探测、免按键 `power_on` 握手、单镜像写入、ISP verify、复位和 UART 周期心跳断言（`scope=full`、`full_loop=true`，`backup.mode=off`，保持读保护位）。该次实板验证暴露的 nightly 配置位解析和 CH58x 读保护识别问题已在 V1.5.1 修复并完成离线回归。V1.5.1 已在 CH584 实板复测只读 `probe`（正确报告读保护、flags 和状态型号）及 `flash` 读保护写入阻断（擦除前中止，未执行烧录）。V1.5.2 在 `SKILL.md` 补充需要用户操作时使用 Agent 内交互弹窗提示的工作流，脚本逻辑未变；离线回归通过，并在 CH584 实板上按后台等待 + Agent 内弹窗流程复测只读 `probe` 与读保护触发的写入阻断（未执行烧录）。V1.5.3 仅做离线验证。
 
 V1.4.0 串口 ISP 使用外部 `wchisp.exe`（不随包分发），等待握手还需 Python 和 pyserial。已在 CH32V208WBU6（COM8，PA9/PA10，CH340）实板验证只读 probe、受保护目标拦截、`isp-unprotect`（使用修复版 nightly wchisp）、解除后 probe、单镜像 flash 和 ISP verify；`wchisp 0.3.0` release 的 `WriteConfig` 缺陷会导致解除保护无效。执行 `scripts\wch-loop.cmd doctor -Task wchisp` 检查依赖。
 

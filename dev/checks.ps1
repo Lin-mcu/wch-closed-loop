@@ -83,8 +83,8 @@ if ($jsonErrors -eq 0) { Pass ("JSON parse (" + $jsonCount + " files)") }
 
 # 5. required files, VERSION, SKILL.md frontmatter
 $required = @('SKILL.md', 'AGENTS.md', 'README.md', 'VERSION', 'CHANGELOG.md', 'LICENSE', 'NOTICE',
-    'scripts\doctor.ps1', 'scripts\install.ps1', 'scripts\update.ps1', 'scripts\prune.ps1', 'scripts\closed_loop.ps1', 'scripts\serial_acceptance.py',
-    'scripts\wch-loop.ps1','scripts\wch-loop.cmd','scripts\lib\build.ps1', 'scripts\lib\static.ps1', 'scripts\lib\backup.ps1', 'scripts\lib\verify.ps1', 'scripts\lib\serial.ps1', 'scripts\lib\report.ps1',
+    'scripts\doctor.ps1', 'scripts\install.ps1', 'scripts\update.ps1', 'scripts\prune.ps1', 'scripts\closed_loop.ps1', 'scripts\serial_acceptance.py', 'scripts\isp_wait.py',
+    'scripts\wch-loop.ps1','scripts\wch-loop.cmd','scripts\lib\common.ps1','scripts\lib\build.ps1', 'scripts\lib\static.ps1', 'scripts\lib\backup.ps1', 'scripts\lib\verify.ps1', 'scripts\lib\serial.ps1', 'scripts\lib\report.ps1', 'scripts\lib\isp.ps1', 'scripts\lib\isp_tool.ps1',
         'scripts\lib\project.ps1','scripts\lib\programmer.ps1','scripts\lib\runtime.ps1','scripts\network_capture.py','scripts\serial_capture.py','scripts\image_segments.py',
     'profiles\ch32v208_eth_rs485_mb.json', 'third_party\wlink\wlink.exe', 'third_party\wlink\SHA256',
     'third_party\wlink\LICENSE-MIT', 'third_party\wlink\LICENSE-APACHE', 'third_party\wlink\VERSION')

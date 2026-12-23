@@ -2,6 +2,26 @@
 
 格式参考 Keep a Changelog；版本号遵循 SemVer。
 
+## [1.5.3] - 2026-12-23
+
+- 交互式 ISP 在串口就绪后提示操作。新增可选 `-IspProbeRunId`，在独立的下载阶段核对原工程、端口和设备身份。
+- 保护信息冲突时阻止写入及解除保护，分开报告成功探测和操作阻断。读保护下继续禁止直接下载。
+- 完善历史提示匹配、APP 输出断言报告、不同 Agent 的交互方式和无输出排查说明。仅离线验证。
+
+## [1.5.2] - 2026-12-23
+
+- 在 `SKILL.md` 增加「需要用户操作时」工作流：需要用户上电、按 BOOT、完成 `manual` 验收或确认破坏性操作时，Agent 必须使用当前平台的原生交互提问/弹窗工具（如 OpenCode 的 `question`）主动提示用户，而不是只输出聊天文字。
+- 串口 ISP 等待时，Agent 应先后台启动等待命令，再立即用交互弹窗给出具体操作步骤并等待用户确认，随后读取后台命令结果继续；建议 `wchisp.timeout_s` 留足弹窗操作时间（如 90-120 秒）。
+- 同步更新 `README.md` 与 `references/profiles.md`；脚本逻辑未变。离线回归通过；CH584 实板按“后台等待 + Agent 内 question 弹窗”流程完成只读 `probe`（`protection=read_protected`、flags 解析正确）及 `flash` 写保护中止复测（未执行烧录）。
+
+## [1.5.1] - 2026-12-23
+
+- 修复 `Get-IspFlags` 对 wchisp nightly 实际配置位输出的解析：支持 `[位段] 字段 0x值 (0b...)` 格式及紧凑格式，提取 `CFG_*`、`NO_KEY_SERIAL_DOWNLOAD`、`DOWNLOAD_CFG` 与 `WPROTECT`/`USER_CFG` 原值；`CFG_DEBUG_EN` 映射 `debug_access`，`CFG_ROM_READ=0` 映射 `read_protection=enabled` 并判定为 `read_protected`。
+- CH58x 读保护在 `probe` 中报告 `read_protected`，`flash`/`run` 在擦除前中止；`isp-unprotect` 允许非 CH5x 的 `read_protected`，并在调用 wchisp 前明确拒绝 CH5x（其 `CFG_ROM_READ`/`USER_CFG` 布局不适用于 `wchisp config unprotect`）。
+- `.wch-loop/state.json` 记录探测到的实际型号 `chip_line`，`auto` 按配置的型号或 `probe_match` 及 UID 匹配历史提示方式；不再复用 `model=null` 的旧状态。
+- `dev\checks.ps1` 必需文件清单补充 `common.ps1`、`isp.ps1`、`isp_tool.ps1`、`isp_wait.py`。
+- 离线回归补充真实 wchisp nightly CH58x 配置输出、读保护写入阻断、`isp-unprotect` 的 `read_protected` 路径与 CH5x 拒绝、状态型号匹配用例。CH584 实板（COM5 UART1 PA8/PA9，`power_on`）复测 `probe` 正确报告 `protection=read_protected`、配置字段与 `state.json` 型号；`flash` 在擦除前以 `Target protected` 中止且未生成写入日志。本版未在实板执行 flash/run。
+
 ## [1.5.0] - 2026-12-22
 
 - 工程运行文件默认集中到 `.wch-loop/`，兼容旧配置、报告和备份。相对输出路径按工程解析，拦截指向 Skill 的运行输出。

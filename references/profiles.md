@@ -121,11 +121,15 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 | `manual`（默认） | 不支持免按键或能力不明时，按板卡手册提前设置 BOOT 跳线或按住 ISP 键，在等待时上电。进入后按手册恢复正常启动条件。 | 使用相同的识别等待，用户负责启动条件 |
 | `ready` | 板卡已由固件、按键或其他工具进入 ISP，释放 COM 口后再运行。 | 直接调用 wchisp，不发送额外等待帧 |
 
-每次等待使用独立的 `timeout_s`。串口打开并发送首帧后才提示上电。串口被占用或设备身份不符时不会切换模式重试。工程 `.wch-loop/state.json` 只记录最近匹配目标握手后使用的提示方式。`auto` 在端口、工程型号与指定 UID 匹配时优先沿用手动提示。需要重新试验免按键时显式选择 `power_on`。不自动控制供电。
+**需要人工上电时可分两步操作。** 先运行 `probe`，等待本次进程在发送识别首帧后输出 `Waiting on`。有后台能力的 Agent 可使用本次运行目录的 `flash/power_on.ready` 或 `flash/manual.ready`，不要读取上次运行的标记。已结束的命令不再提示上电。每次等待独立计时，交互时可设置 `timeout_s` 为 90–120 秒。需要弹窗时优先显式指定模式，避免 `auto` 切换时仍显示过期提示。
+
+取消后不发起第二步。用户确认完成、目标仍保持 ISP、保护检查符合要求且已有写入授权时，从此次成功的 `probe` 报告取 `run_id`。在原工程、相同报告目录和端口下运行 `flash -IspProbeRunId <run_id>` 或 `run -IspProbeRunId <run_id>`，其他工程参数不变。该选项仅对本次命令使用 `ready`，重新读取型号、芯片 ID、UID、容量和保护状态。身份不符则中止，不自动重新握手。报告 ID 仅用于核对设备，不代表授权。手动解除保护、重启或更换板卡后重新探测。
+
+工程 `.wch-loop/state.json` 记录最近探测的实际型号、端口、UID、启动方式提示、BootLoader 版本及免按键配置。仅在历史型号和 UID 非空、端口相同且符合已配置的型号或匹配表达式或 UID 时，`auto` 才可复用手动提示。指定 UID 时还需一致。历史记录不替代本次身份核验。需要重新试验免按键时显式选择 `power_on`。
 
 `evidence.isp_entry` 区分请求模式、尝试顺序、握手结果及实际按键证据。脚本无法观察物理按键，`physical_boot` 保持 `unconfirmed`。需要验证免按键时，建议使用已有应用的板卡，在获准后用 `probe` 多次冷启动，记录全程未按键、未改变跳线及实际识别结果。不得仅凭配置位、握手成功或工具校验判定免按键通过。
 
-`steps.probe.data.flags` 分开报告读写保护、调试及免按键配置。只提取明确字段，系列相关 CFG 位保留原值。未识别的状态为 unknown。当工具输出扇区数时，`evidence.isp_entry.layout` 记录最小和实际擦除扇区数。无法确定扇区映射时不推算地址。填充后长度不能作为擦除上限。
+`steps.probe.data.flags` 分开报告读写保护、调试及免按键配置。解析 wchisp 的紧凑键值输出和 nightly 配置位格式（如 `[7:7] CFG_ROM_READ 0x0 (0b0)`），提取 `CFG_*`、`NO_KEY_SERIAL_DOWNLOAD`、`DOWNLOAD_CFG` 及 `WPROTECT`/`USER_CFG` 原值。`CFG_DEBUG_EN=1/0` 映射调试启用/关闭；`NO_KEY_SERIAL_DOWNLOAD=1/0` 映射免按键启用/关闭；`CFG_ROM_READ=0` 表示禁止编程器读出，映射 `read_protection=enabled`，并使整体 `protection=read_protected`，`flash`/`run` 在擦除前中止；`CFG_ROM_READ=1` 映射 `read_protection=disabled`。未识别的状态为 unknown。读写保护或 Code Flash 保护的同类证据矛盾时标记 conflict，保留 probe.log，停止写入与解除保护。识别成功但禁止操作时报告 probe=PASS、protection=BLOCKED，总结果 FAIL，退出码 1。当工具输出扇区数时，`evidence.isp_entry.layout` 记录最小和实际擦除扇区数。无法确定扇区映射时不推算地址。填充后长度不能作为擦除上限。
 
 例如部分 CH582/583/584/585 支持上电免按键，可能仅约 40 ms 检测窗口，详见[蓝牙系列接线与启动说明](https://www.cnblogs.com/debugdabiaoge/p/18814305)。确认芯片配置，不能凭型号或空片首次成功推断。无 BOOT 引脚的型号按手册选择软件入口。脚本不会切换供电、配置选项字节或自动解锁。
 
@@ -145,15 +149,15 @@ build.cmd 在项目目录经 cmd.exe 执行，建议显式写出解释器、参�
 
 ### 解除代码保护（显式操作）
 
-`probe`、`flash`、`run` 不会自动解除代码保护；检测到 RDPR 或 WRP 保护时写入会在擦除前中止。仅在用户明确授权后，单独执行：
+`probe`、`flash`、`run` 不会自动解除代码保护；检测到 `protected`、`read_protected` 或 `write_protected`（含 CH58x 的 `CFG_ROM_READ=0`）时写入会在擦除前中止。仅在用户明确授权后，单独执行：
 
 ```powershell
 .\scripts\wch-loop.cmd isp-unprotect -ProjectDir D:\Project -ConfirmUnprotect
 ```
 
 - 仅适用于 `flash.tool=wchisp`。Profile 必须填写 `wchisp.port`、`chip.model` 或 `chip.probe_match`，以及 `chip.uid`；目标必须能在 BootLoader 中应答；缺少 `-ConfirmUnprotect` 时退出码 2，不访问设备。
-- 执行前重新核对 BootLoader 身份、型号、UID、容量与保护状态。`protected` 表示 RDPR 读保护，`write_protected` 表示 WRP 写保护；已 `unprotected` 或 `unknown` 时拒绝执行。
-- 该操作是破坏性操作：保护状态下无法备份原固件，解除保护可能擦除整片 Code Flash，不能当作备份手段。
+- 执行前重新核对 BootLoader 身份、型号、UID、容量与保护状态。`protected`/`read_protected` 表示读保护，`write_protected` 表示写保护；已 `unprotected` 或 `unknown` 时拒绝执行。wchisp 的 `config unprotect` 寄存器布局不适用于 CH5x；检测到 CH5x 型号（含 CH58x 的 `CFG_ROM_READ`/`USER_CFG` 读保护）时会在调用工具前明确拒绝，不执行解除。
+- 该操作是破坏性操作：保护状态下无法备份原固件，解除保护可能擦除整片 Code Flash，不能当作备份手段；执行前 Agent 应按 `SKILL.md` 确认已有明确授权，缺少授权时通过交互提问或文字请求。
 - 必须使用包含 `WriteConfig` 修复的 wchisp 构建。`0.3.0` release 的 `WriteConfig` 长度字段有误，会打印 `Code Flash unprotected` 但配置寄存器未改变；Skill 会在重新 `info` 时发现仍受保护并判 FAIL。已实测 GitHub `nightly`（2026-11-15）可正确解除 CH32V208WBU6 读保护。默认仅接受该受测构建；外部构建需在确认修复后显式设置 `wchisp.allow_untested=true`，否则在执行前拒绝。
 - 通过 `wchisp config unprotect` 解除，输出保存到 `unprotect\unprotect.log`；随后重新读取 `info` 保存到 `unprotect\after.log`，必须确认同一身份的目标变为 `unprotected`。报告为 `scope=isp-unprotect`、`evidence.isp_unprotect=true`、`full_loop=false`，不执行烧录。
 - 成功后仍需重新 `probe`、核对目标并再次取得明确烧录授权，才能单独运行 `flash` 或 `run`；不要自动续烧。
@@ -199,13 +203,15 @@ source [find wch_probe.tcl]
 }
 ```
 
-tests 顺序执行，每条命令独立保留 test_N.log。退出 0 通过，4 人工，其他失败。可使用 WCH_LOOP_PROJECT_DIR 和 WCH_LOOP_RUN_DIR。人工项不算自动通过。
+tests 顺序执行，每条命令独立保留 test_N.log。退出 0 通过，4 人工，其他失败。可使用 WCH_LOOP_PROJECT_DIR 和 WCH_LOOP_RUN_DIR。人工项不算自动通过；Agent 应按 `SKILL.md` 使用交互提问/弹窗向用户展示 `type=manual` 的验收说明并等待确认。
 
 serial.enabled 可关闭串口。serial.port=auto 仅在唯一串口时生效。默认 verifier=capture，支持 baud、seconds、data_bits、parity、stop_bits、encoding、send_hex 和 expect。expect 可组合 min_bytes、contains、hex、regex、reject_regex。仅采集默认至少收到 1 字节，保存 capture.bin、capture.log 和 acceptance.json（分块接收时间、偏移、长度）。未设置断言时不算完整功能验收。wlink 完整流程默认打开串口后触发 reset quit。OpenOCD 的 run + capture 默认打开串口后复位。自定义复位用 reset.mode=custom 和 reset.custom_cmd。
 
 原 builtin_serial 专供历史 LED/DATA 案例，custom 仍支持 [旧串口契约](../assets/custom_verifier_contract.md)。新协议优先使用 tests。
 
 ## 判定
+
+`evidence.app_output_matched` 表示串口或监测输出命中配置的正向断言。仅计数、排除错误文本或普通命令成功均不能单独证明 APP 已启动。应选择能识别当前应用的输出特征。
 
 检查报告目录中 latest.json 指向的 run.json。scope=full 和 full_loop=true 要求构建、写入、校验和至少一项功能验收成功，且整体 PASS。只选部分步骤可以 PASS，但 full_loop=false。测试结论仅覆盖项目实际断言。缺少配置、无硬件、模拟测试、人工验收必须分别说明。
 

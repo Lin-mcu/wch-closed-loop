@@ -9,6 +9,7 @@ param(
     [switch]$ConfirmUnprotect,
     [switch]$SkipMonitor,
     [string]$FlashRunId,
+    [string]$IspProbeRunId,
     [string]$BackupId,
     [string]$BuildCommand,
     [string]$Image,
@@ -169,10 +170,14 @@ if ($debugOnly -and !$profile.chip.model -and !$profile.chip.probe_match) { Stop
 $backend = if ($debugOnly) { 'openocd' } elseif ($profile.flash.tool) { $profile.flash.tool } else { 'wlink' }
 $isIsp = $backend -eq 'wchisp'
 if (($doProbe -or $preview) -and $backend -notin 'wlink','openocd','wchisp') { Stop-Usage 'Expected flash.tool wlink, openocd or wchisp' }
+if ($IspProbeRunId -and (!$isIsp -or !$doFlash -or $Action -notin 'flash','run' -or $IspProbeRunId -notmatch '^\d{8}_\d{6}_[0-9a-f]{6}$')) {
+    Stop-Usage 'Use -IspProbeRunId yyyyMMdd_HHmmss_xxxxxx with ISP flash or run'
+}
 if ($Action -eq 'isp-unprotect' -and !$isIsp) { Stop-Usage 'isp-unprotect requires flash.tool=wchisp' }
 if ($isIsp -and ($doProbe -or $preview)) {
     . (Join-Path $PSScriptRoot 'lib\isp.ps1')
     $ispMode = if ($profile.wchisp.boot_mode) { $profile.wchisp.boot_mode } else { 'manual' }
+    if ($IspProbeRunId) { $ispMode='ready' }
     $ispPort = "$($profile.wchisp.port)"
     $ispId = $null
     if ($ispMode -eq 'power_on' -and $profile.wchisp.no_key -eq $false) { Stop-Usage 'No-key disabled. Use manual BOOT or ready.' }
@@ -267,7 +272,7 @@ function Set-Step([string]$name, [string]$status, [string]$detail, [bool]$degrad
     $tag = $status
     if ($degraded) { $tag = $status + ' (degraded)' }
     Log ("[" + $name + "] " + $tag + "  " + $detail)
-    if ($status -eq 'FAIL') { [void]$problems.Add($name + ': ' + $detail) }
+    if ($status -in 'FAIL','BLOCKED') { [void]$problems.Add($name + ': ' + $detail) }
 }
 
 function Invoke-CmdLine([string]$cmdLine, [string]$cwd, [string[]]$pathDirs, [int]$timeout=0) {
@@ -338,6 +343,20 @@ try {
     $stage='lock'
     if ($channel -and $channel -ne 'none' -and $profile.monitor.resource) { Enter-LoopLock "monitor:$($profile.monitor.resource)" }
     Enter-LoopLock "project:$($projectDirFull.TrimEnd('\'))"
+    if ($IspProbeRunId) {
+        $stage='link_probe'
+        $prior=Read-JsonFile (Join-Path $reportsRoot "runs\$IspProbeRunId\run.json")
+        $expectedIsp=$prior.steps.probe.data
+        if ($prior.run_id -ne $IspProbeRunId -or $prior.project_dir -ne $projectDirFull -or
+            $prior.action -ne 'probe' -or $prior.backend -ne 'wchisp' -or $prior.verdict -ne 'PASS' -or
+            $prior.steps.probe.status -ne 'PASS' -or !$expectedIsp.identity -or $expectedIsp.port -ne $ispPort) {
+            throw 'Expected successful ISP probe for this project and port'
+        }
+        if ($expectedIsp.protection -in 'protected','read_protected','write_protected','conflict') {
+            throw 'Linked probe reports protection or conflict. Resolve and probe again.'
+        }
+        Set-Step 'link_probe' 'INFO' "Recheck target from $IspProbeRunId without a new power cycle" $false @{run_id=$IspProbeRunId;uid=$expectedIsp.uid}
+    }
     if ($FlashRunId) {
         $stage='link_flash'
         $prior=Read-JsonFile (Join-Path $reportsRoot "runs\$FlashRunId\run.json")
@@ -360,7 +379,12 @@ try {
         if ($ispMode -eq 'auto') {
             try {
                 $previous = Read-JsonFile $statePath
-                if ($previous.port -eq $ispPort -and $previous.model -eq $profile.chip.model -and
+                $stateModelOk = $false
+                if ($profile.chip.model) { $stateModelOk = ($previous.model -eq $profile.chip.model) }
+                elseif ($profile.chip.probe_match) {
+                    $stateModelOk = ("$($previous.model)" -ne '' -and "$($previous.model)" -match $profile.chip.probe_match)
+                } elseif ($profile.chip.uid -and $previous.model) { $stateModelOk = $true }
+                if ($previous.model -and $previous.uid -and $previous.port -eq $ispPort -and $stateModelOk -and
                     (!$profile.chip.uid -or $previous.uid -eq $profile.chip.uid)) { $lastEntry = $previous.prompt_mode }
             } catch { Log 'Ignoring invalid ISP state.' }
         }
@@ -449,15 +473,23 @@ try {
         if (($profile.chip.probe_match -and $model -notmatch $profile.chip.probe_match) -or
             ($profile.chip.uid -and $probeInfo.uid -ne $profile.chip.uid) -or
             ($profile.chip.chipid -and $profile.chip.chipid -ne $probeInfo.chipid)) { throw "Target mismatch: $model" }
+        if ($IspProbeRunId -and $probeInfo.identity -ne $expectedIsp.identity) { throw 'Target changed since ISP probe' }
         if ($probeInfo.uid) { Enter-LoopLock "uid:$($probeInfo.uid)" }
-        if ($doBackup -and $probeInfo.protection -in 'read_protected','write_protected','protected') { throw 'Target protected' }
         if ($probeInfo.protection -eq 'unknown') {
             if ($doFlash -or $doBackup) { Log 'WARN: protection status unknown' } else { Log 'INFO: protection status unknown' }
         }
         Set-Step 'probe' 'PASS' "$backend $model UID $($probeInfo.uid)" $false $probeInfo
+        if ($probeInfo.protection -eq 'conflict') { Log 'WARN: conflicting protection fields. Inspect flash/probe.log.' }
+        if (($doBackup -or $Action -eq 'isp-unprotect') -and $probeInfo.protection -eq 'conflict' -or
+            ($doBackup -and $probeInfo.protection -in 'read_protected','write_protected','protected')) {
+            $stage='protection'
+            $reason = if ($probeInfo.protection -eq 'conflict') { 'Conflicting protection fields' } else { 'Target protected' }
+            Set-Step 'protection' 'BLOCKED' "$reason ($($probeInfo.protection)). No write attempted." $false @{state=$probeInfo.protection}
+            throw $reason
+        }
         if ($isIsp -and $steps.isp_entry.data.handshake -and $Action -in 'probe','flash','run','verify') {
             $entry = $steps.isp_entry.data
-            try { Write-JsonFile $statePath @{port=$ispPort;model=$profile.chip.model;uid=$probeInfo.uid;prompt_mode=$entry.prompt_mode} }
+            try { Write-JsonFile $statePath @{port=$ispPort;model=$probeInfo.chip_line;uid=$probeInfo.uid;prompt_mode=$entry.prompt_mode;bootloader=$probeInfo.bootloader;no_key_download=$probeInfo.flags.no_key_download} }
             catch { Log "Cannot save optional ISP preference: $_" }
         }
         if ($debugOnly) {
@@ -491,8 +523,11 @@ try {
             $stage = 'unprotect'
             $beforeUnprotect = $probeInfo
             if ($beforeUnprotect.protection -eq 'unprotected') { throw 'Target is already unprotected; no unprotect performed' }
-            if ($beforeUnprotect.protection -notin 'protected','write_protected') {
+            if ($beforeUnprotect.protection -notin 'protected','write_protected','read_protected') {
                 throw "Cannot confirm protection state: $($beforeUnprotect.protection); no unprotect performed"
+            }
+            if ($beforeUnprotect.chip_line -match '^CH5') {
+                throw 'wchisp config unprotect is not supported for CH5x CFG_ROM_READ/USER_CFG read protection layout; no unprotect performed'
             }
             Log 'WARNING: isp-unprotect is destructive; original firmware may be erased and cannot be recovered.'
             Log 'WARNING: No backup is possible while protected. After unprotect, probe again and obtain separate authorization before flash.'
@@ -616,10 +651,11 @@ finally {
     if ($resetStepOk) { $deviceState = 'reset requested successfully' }
     elseif ($resetViaSerial -and $serialOk) { $deviceState = 'reset triggered during serial capture' }
     elseif (!$doProbe -and !$resetViaSerial) { $deviceState = 'not accessed by programmer' }
+    elseif ($steps.protection.status -eq 'BLOCKED') { $deviceState="Target identified, operation blocked ($($probeInfo.protection))" }
     elseif ($writeStarted -and $fatalError) { $deviceState = 'unknown after write; no automatic recovery' }
     elseif ($Action -eq 'isp-unprotect' -and $fatalError) { $deviceState = 'unprotect failed or unconfirmed; inspect device' }
     elseif (!$isIsp -or !$deviceState) { $deviceState = 'unconfirmed' }
-    if (!$isIsp -and $fatalError -and !$writeStarted -and !$debugOnly -and $steps.probe.status -eq 'PASS' -and $profile.reset.recover_read_failure -eq $true -and $profile.reset.mode -ne 'none') {
+    if ($steps.protection.status -ne 'BLOCKED' -and !$isIsp -and $fatalError -and !$writeStarted -and !$debugOnly -and $steps.probe.status -eq 'PASS' -and $profile.reset.recover_read_failure -eq $true -and $profile.reset.mode -ne 'none') {
         try {
             if ($backend -eq 'openocd') { $cleanup = Invoke-OpenOcd 'resume' $probeInfo.identity }
             else {

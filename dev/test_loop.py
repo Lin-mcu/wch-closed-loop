@@ -30,8 +30,31 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
             $ctext = 'Code Flash unprotected' + [char]10 + 'Device reset'
             return @{code=0;text=$ctext;lines=@($ctext -split [char]10)}
         }
+        if ($env:ISP_FORMAT -eq 'ch58x') {
+            $text="Chip: CH584[0x8416] (Code Flash: 448KiB, Data EEPROM: 32KiB)" + [char]10
+            $text += "Chip UID: $env:TEST_UID" + [char]10
+            $text += "BTVER(bootloader ver): 02.30" + [char]10
+            $text += "Current config registers: ffffffffffffffff4d0fff4f000203008521336232dcea5f" + [char]10
+            $text += "RESERVED: 0xFFFFFFFF" + [char]10
+            $text += "WPROTECT: 0xFFFFFFFF" + [char]10
+            $text += "  [0:0]   NO_KEY_SERIAL_DOWNLOAD 0x1 (0b1)" + [char]10
+            $text += "  [1:1]   DOWNLOAD_CFG 0x1 (0b1)" + [char]10
+            $text += "USER_CFG: 0x4FFF0F4D" + [char]10
+            $text += "  [3:3]   CFG_RESET_EN 0x1 (0b1)" + [char]10
+            $text += "  [4:4]   CFG_DEBUG_EN 0x0 (0b0)" + [char]10
+            $text += "  [6:6]   CFG_BOOT_EN 0x1 (0b1)" + [char]10
+            $text += "  [7:7]   CFG_ROM_READ 0x0 (0b0)" + [char]10
+            if ($Arguments[3] -eq 'flash') {
+                $text += "min number of erased sectors to 8; Erased 8 code flash sectors" + [char]10
+                [IO.File]::AppendAllText($env:TEST_LOG, ($Arguments -join ' '))
+            }
+            if ($Arguments[3] -in 'flash','verify' -and !$env:ISP_BAD) { $text += 'Verify OK' + [char]10 }
+            return @{code=0;text=$text;lines=@($text -split [char]10)}
+        }
         $text="Chip: CH32TEST[0x7017] (Code Flash: 1KiB)" + [char]10 + "Chip UID: $env:TEST_UID"
-        $text += [char]10 + 'NO_KEY_SERIAL_DOWNLOAD = 1 CFG_ROM_READ=0'
+        $cfgLine = 'NO_KEY_SERIAL_DOWNLOAD = 1'
+        if ($env:ISP_PROTECTED_MODE -ne 'read_protected') { $cfgLine += ' CFG_ROM_READ=1' }
+        $text += [char]10 + $cfgLine
         if ($Arguments[3] -eq 'flash') { $text += [char]10 + 'set min number of erased sectors to 8; Erased 8 code flash sectors' }
         $cleared = ($env:ISP_CLEARED_FILE -and (Test-Path -LiteralPath $env:ISP_CLEARED_FILE))
         if ($cleared) {
@@ -40,9 +63,12 @@ function Invoke-Exe($Exe,$Arguments,$TimeoutSec,$WorkingDirectory) {
             $text += [char]10 + 'Code Flash protected: true' + [char]10 + 'WRP: 0xFFFFFFFF'
         } elseif ($env:ISP_PROTECTED_MODE -eq 'write_protected') {
             $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFE'
+        } elseif ($env:ISP_PROTECTED_MODE -eq 'read_protected') {
+            $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'read protection: enabled'
         } elseif ($env:ISP_PROTECTED_MODE -ne 'unknown') {
             $text += [char]10 + 'Code Flash protected: false' + [char]10 + 'WRP: 0xFFFFFFFF'
         }
+        if ($env:ISP_EXTRA) { $text += [char]10 + $env:ISP_EXTRA }
         if ($Arguments[3] -eq 'flash') { [IO.File]::AppendAllText($env:TEST_LOG, ($Arguments -join ' ')) }
         if ($Arguments[3] -in 'flash','verify' -and !$env:ISP_BAD) { $text += [char]10 + 'Verify OK' }
         return @{code=0;text=$text;lines=@($text -split [char]10)}
@@ -162,8 +188,10 @@ def run(root):
     assert entry["handshake"] and entry["physical_boot"] == "unconfirmed"
     assert entry["layout"]["erased_sectors"] == 8 and entry["layout"]["minimum_sectors"] == 8
     flags = isp["steps"]["probe"]["data"]["flags"]
-    assert flags["no_key_download"] == "enabled" and flags["raw"]["CFG_ROM_READ"] == "0"
-    assert flags["read_protection"] == "unknown"
+    assert flags["no_key_download"] == "enabled" and flags["raw"]["CFG_ROM_READ"] == "1"
+    assert flags["read_protection"] == "disabled"
+    state = json.loads((root / ".wch-loop/state.json").read_text())
+    assert state["model"] == "CH32TEST" and state["prompt_mode"] == "power_on"
     profile["wchisp"]["boot_mode"] = "auto"
     assert check("probe")["evidence"]["isp_entry"]["attempts"] == ["power_on"]
     env["ISP_TIMEOUT"] = "1"
@@ -171,6 +199,23 @@ def run(root):
     del env["ISP_TIMEOUT"]
     assert check("probe")["evidence"]["isp_entry"]["attempts"] == ["manual"]
     profile["wchisp"]["boot_mode"] = "power_on"
+    assert not isp["evidence"]["app_output_matched"]
+    probe = check("probe")
+    resume = ["-IspProbeRunId", probe["run_id"]]
+    assert check("flash", write=True, extra=resume)["evidence"]["isp_entry"]["attempts"] == []
+    env["TEST_UID"] = "ab-cd-56-78"
+    assert "changed since ISP probe" in check("flash", 1, extra=resume)["fatal_error"]
+    env["TEST_UID"] = "ab-cd-12-34"
+    assert "Expected successful ISP probe" in check("flash", 1, extra=["-IspProbeRunId", isp["run_id"]])["fatal_error"]
+    for extra in ["read protection: enabled", "[7:7] CFG_ROM_READ 0x0", "WRP: 0xFFFFFFFE", "Code Flash protected: true"]:
+        env["ISP_EXTRA"] = extra
+        blocked = check("flash", 1)
+        assert blocked["protection"] == "conflict" and blocked["steps"]["protection"]["status"] == "BLOCKED", blocked
+    del env["ISP_EXTRA"]
+    profile["monitor"] = dict(cmd="echo HEARTBEAT", expect_regex="HEARTBEAT")
+    heartbeat = check("run", write=True)
+    assert heartbeat["evidence"]["app_output_matched"] and "APP output matched" in heartbeat["device_state"]
+    del profile["monitor"]
     linked = ["-FlashRunId", isp["run_id"]]
     stage = check("test", extra=linked)
     assert stage["staged_acceptance"]["assertions_passed"] and not stage["full_loop"]
@@ -227,6 +272,10 @@ def run(root):
     res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
     assert "already unprotected" in res["fatal_error"] and res["steps"]["unprotect"]["status"] == "FAIL"
     assert cmd_log.read_text() == ""
+    env["ISP_EXTRA"] = "CFG_ROM_READ=0"
+    blocked = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert blocked["steps"]["protection"]["status"] == "BLOCKED" and not cmd_log.read_text()
+    del env["ISP_EXTRA"]
     env["ISP_PROTECTED_MODE"] = "unknown"
     res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
     assert "Cannot confirm protection" in res["fatal_error"] and cmd_log.read_text() == ""
@@ -256,6 +305,12 @@ def run(root):
     assert "ISP unprotect: True" in (rdir / "summary.md").read_text(encoding="utf-8")
     assert cleared.exists()
     cleared.unlink(missing_ok=True)
+    env["ISP_PROTECTED_MODE"] = "read_protected"
+    res = check("isp-unprotect", extra=["-ConfirmUnprotect"])
+    assert res["steps"]["probe"]["data"]["protection"] == "read_protected"
+    assert res["steps"]["unprotect"]["data"]["before"] == "read_protected"
+    assert res["steps"]["unprotect"]["data"]["after"] == "unprotected"
+    cleared.unlink(missing_ok=True)
     env["ISP_PROTECTED_MODE"] = "write_protected"
     res = check("isp-unprotect", extra=["-ConfirmUnprotect"])
     assert res["steps"]["probe"]["data"]["protection"] == "write_protected"
@@ -275,6 +330,37 @@ def run(root):
     profile["wchisp"].pop("allow_untested", None)
     profile["chip"].pop("uid", None)
     cleared.unlink(missing_ok=True)
+    # Real wchisp nightly CH58x output: parse bitfield lines and block writes on CFG_ROM_READ=0.
+    profile["chip"]["probe_match"] = "CH584"
+    env["ISP_FORMAT"] = "ch58x"
+    nightly = check("probe")
+    assert nightly["steps"]["probe"]["data"]["protection"] == "read_protected", nightly
+    nf = nightly["steps"]["probe"]["data"]["flags"]
+    linked_block = check("flash", 1, extra=["-IspProbeRunId", nightly["run_id"]])
+    assert "Linked probe reports protection" in linked_block["fatal_error"]
+    assert nf["read_protection"] == "enabled"
+    assert nf["debug_access"] == "disabled"
+    assert nf["no_key_download"] == "enabled"
+    assert nf["raw"]["CFG_ROM_READ"] == "0x0"
+    assert nf["raw"]["CFG_DEBUG_EN"] == "0x0"
+    assert nf["raw"]["CFG_BOOT_EN"] == "0x1"
+    assert nf["raw"]["NO_KEY_SERIAL_DOWNLOAD"] == "0x1"
+    assert nf["raw"]["USER_CFG"] == "0x4FFF0F4D"
+    blocked = check("flash", 1)
+    assert "Target protected" in blocked["fatal_error"]
+    assert blocked["steps"]["probe"]["status"] == "PASS"
+    assert blocked["steps"]["protection"]["status"] == "BLOCKED"
+    assert blocked["steps"]["flash"]["status"] == "SKIPPED"
+    assert (root / "writes").read_text() == ""
+    cmd_log.write_text("")
+    profile["chip"]["uid"] = "ab-cd-12-34"
+    profile["wchisp"]["allow_untested"] = True
+    res = check("isp-unprotect", 1, extra=["-ConfirmUnprotect"])
+    assert "CH5x" in res["fatal_error"] and "no unprotect performed" in res["fatal_error"], res
+    assert cmd_log.read_text() == ""
+    profile["wchisp"].pop("allow_untested", None)
+    profile["chip"].pop("uid", None)
+    env.pop("ISP_FORMAT", None)
     profile["chip"]["probe_match"] = "CH_OTHER"
     check("flash", 1)
     profile["chip"]["probe_match"] = "CH32TEST"
@@ -376,11 +462,16 @@ class Serial:
     check("serial", 1)
     profile["serial"].pop("expect")
     profile["serial"]["steps"] = [dict(send_text="TEST", expect="TEST"), dict(send_hex="AB", expect=dict(hex="ab"))]
-    check("serial")
+    assert check("serial")["evidence"]["app_output_matched"]
+    profile["serial"]["steps"] = [dict(send_text="TEST", expect="TEST")]
+    assert check("serial")["evidence"]["app_output_matched"]
+    del profile["serial"]["steps"]
+    profile["serial"]["expect"] = dict(min_bytes=1)
+    assert not check("serial")["evidence"]["app_output_matched"]
     # monitor type serial/sdi accepts top-level expect_regex by normalizing it into expect.regex.
     profile["monitor"] = dict(type="serial", port="FAKE", seconds=0.02, expect_regex="Hello")
     mon = check("monitor")
-    assert mon["channel"] == "serial"
+    assert mon["channel"] == "serial" and mon["evidence"]["app_output_matched"]
     assert mon["steps"]["serial"]["data"]["asserted"] is True, mon
     assert mon["assertions"]["serial"]["regex"] == "Hello", mon
     del profile["monitor"]
@@ -439,7 +530,14 @@ class Serial:
     assert reset_debug["device_state"] == "debug snapshot; reset run requested", reset_debug
     del profile["debug"]
     env["OCD_BLOCK"] = "1"
-    assert "protected" in check("flash",1)["fatal_error"]
+    saved_reset = profile.get("reset")
+    profile["reset"] = dict(recover_read_failure=True)
+    blocked = check("flash", 1)
+    assert "protected" in blocked["fatal_error"] and "operation blocked" in blocked["device_state"]
+    if saved_reset is None:
+        del profile["reset"]
+    else:
+        profile["reset"] = saved_reset
     del env["OCD_BLOCK"]
     env["OCD_ERROR"] = "1"
     check("probe",1)
